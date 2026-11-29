@@ -1,6 +1,6 @@
-55 dashboard tools in 12 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
+56 dashboard tools in 12 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
 {
-  "count": 55,
+  "count": 56,
   "areas": [
     {
       "area": "messages",
@@ -62,6 +62,10 @@
         {
           "name": "set_status",
           "summary": "Mark a card as work, or move it along"
+        },
+        {
+          "name": "set_thread_status",
+          "summary": "Keep your live status on a thread"
         },
         {
           "name": "list_work",
