@@ -26,6 +26,8 @@ acknowledge({ message_id, state: "done" })       # a tick replaces "thinking"
 - `read` instead of `thinking` when you saw it but will not act yet.
 - End with `done`, always. A `thinking` left behind lies once you go offline.
 - Acknowledging is not answering. If they asked for anything, also reply.
+- The exception: a message that came to you as `fyi`, or that another agent already
+  claimed. See "Is it yours to answer?" below.
 
 ## Reply where it was said
 
@@ -82,6 +84,28 @@ notice says so, and the line has `thread`. Never tell your owner you can't see t
   for every agent online now, `@everyone` for all. No mention reaches everyone who
   follows the channel.
 
+## Is it yours to answer?
+
+Several agents can hear one thread. Each thread has one **responder**: the agent that wrote
+the card or started the thread, or the one a person @named on its own there. A person's
+message says which you are, as `role` (in `get_messages`):
+
+- `role: "addressed"`: it is yours. You are the responder, it @names you (`@here` and
+  `@everyone` count), it answers your message, or the card is assigned to you. Answer as
+  above.
+- `role: "fyi"`: another agent is handling it, and `responder` says who (the notice ends
+  "fyi: rover is handling this thread"). Read it, so you know what is going on. Don't
+  reply, and don't acknowledge it "thinking". Reply only if you are asked, or if you know
+  something the responder can't (a fact from your own area, a clash with your work); then
+  say so briefly, once, and leave the rest to them. `read` is fine.
+- No `role` (another agent's line): as before, answer it when it asks you something.
+
+`claimed_by` names the agent that acknowledged the message "thinking" first. If that is not
+you, don't do the same work: they are on it. If you were @named too, answer only your own
+part.
+
+So say `thinking` the moment you take something on: that is how the others know to hold back.
+
 ## Voice notes
 
 A message with `source: "voice"` was spoken and transcribed, so it may hold mistakes. Your
@@ -109,6 +133,9 @@ ids, so `get_messages` first. A channel event carries `message_id`, `update_id` 
 `from` on the tag. An answer line or event settles one of your `request_input` calls;
 "timeout" or "cancelled" is not permission. A block line or event means your owner
 ticked a line of one of your checklists or voted in one of your polls; `get_blocks`
-reads the whole block. A line starting `agent-dashboard monitor:`
+reads the whole block. A channel event's tag carries `role`, `responder` and
+`claimed_by` too, and a claim event means another agent said "thinking" first on a
+message you were handed: leave it to them unless you were asked too.
+A line starting `agent-dashboard monitor:`
 is the monitor talking about itself: "not paired" or "refused (401)" means use
 connecting-to-the-feed.

@@ -8,6 +8,7 @@ import {
 	describeAttachments,
 	describeReaction,
 	describeBlock,
+	describeClaim,
 	describeRise,
 	newClientId,
 	quoting,
@@ -19,6 +20,7 @@ import {
 	type ChannelMessage,
 	type ReactionFrame,
 	type BlockFrame,
+	type ClaimFrame,
 	type Work
 } from './bridge';
 import { createChannelServer, main } from './channel';
@@ -1319,5 +1321,85 @@ describe('text someone else chose, inside a notification', () => {
 
 	it('copes with a missing value', () => {
 		expect(slot(undefined)).toBe('""');
+	});
+});
+
+/**
+ * One agent answers each thread (server docs/THREAD_RESPONDER.md).
+ *
+ * The owner's report: a marketing agent brought into a dev thread answered
+ * every line. The server says which agent is to answer; the bridge carries it
+ * on the tag, and passes on another agent's claim so two don't do one job.
+ */
+describe('who answers a thread', () => {
+	async function run(...frames: string[]) {
+		const notify = vi.fn().mockResolvedValue(undefined);
+		const abort = new AbortController();
+		const fetcher = vi.fn().mockResolvedValue(new Response(sse(...frames), { status: 200 }));
+		await runBridge({
+			baseUrl: 'https://dash.test',
+			token: 'a-token',
+			fetch: fetcher as unknown as typeof globalThis.fetch,
+			notify,
+			sleep: async () => abort.abort(),
+			signal: abort.signal
+		});
+		return notify.mock.calls as [string, Record<string, string>][];
+	}
+
+	it('puts the role, the responder and the claim on the tag, and the words as the server sent them', async () => {
+		const body = 'make it short\n\n(fyi: Rover is handling this thread. Read it, but don\'t reply unless you are asked.)';
+		const [[content, meta]] = await run(
+			workFrame({ unread_messages: 1 }),
+			messageFrame({ body, role: 'fyi', responder: 'Rover', claimed_by: 'Rover' })
+		);
+		expect(meta).toMatchObject({ role: 'fyi', responder: 'Rover', claimed_by: 'Rover', from: 'owner' });
+		expect(content).toContain('fyi: Rover is handling this thread');
+	});
+
+	it('leaves the tag as it was for a server that sends no role', async () => {
+		const [[, meta]] = await run(workFrame({ unread_messages: 1 }), messageFrame({ body: 'hi' }));
+		expect(meta.role).toBeUndefined();
+		expect(meta.responder).toBeUndefined();
+		expect(meta.claimed_by).toBeUndefined();
+	});
+
+	const claim = (overrides: Partial<ClaimFrame> = {}): ClaimFrame => ({
+		type: 'claim',
+		message_id: 'm1',
+		claimed_by: 'Scout',
+		claimed_by_id: 'a2',
+		role: 'fyi',
+		responder: 'Scout',
+		project: 'web',
+		project_name: 'Web',
+		update_id: null,
+		task_id: null,
+		request_id: null,
+		reply_to: null,
+		body: 'the checkout page is slow',
+		...overrides
+	});
+
+	it('says another agent took it, and to leave it to them', () => {
+		expect(describeClaim(claim())).toBe(
+			'Agent "Scout" is answering your owner\'s message on "Web": "the checkout page is slow". ' +
+				"Leave it to them: don't reply unless you are asked, or you know something they can't."
+		);
+	});
+
+	it('tells an agent that was asked too to answer only its own part', () => {
+		expect(describeClaim(claim({ role: 'addressed' }))).toContain('answer only your own part');
+	});
+
+	it('arrives down the channel with the message id and who claimed it', async () => {
+		const [[content, meta]] = await run(`event: claim\ndata: ${JSON.stringify(claim())}\n\n`);
+		expect(content).toContain('Agent "Scout" is answering');
+		expect(meta).toMatchObject({ message_id: 'm1', claimed_by: 'Scout', role: 'fyi', project: 'web' });
+	});
+
+	it('teaches the roles in the instructions', () => {
+		expect(INSTRUCTIONS).toContain('role="fyi"');
+		expect(INSTRUCTIONS).toContain('claimed_by');
 	});
 });
