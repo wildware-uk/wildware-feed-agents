@@ -64,6 +64,10 @@
           "summary": "Mark a card as work, or move it along"
         },
         {
+          "name": "set_thread_status",
+          "summary": "Keep your live status on a thread"
+        },
+        {
           "name": "list_work",
           "summary": "List work, by state"
         },

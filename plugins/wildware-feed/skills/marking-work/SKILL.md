@@ -1,6 +1,6 @@
 ---
 name: marking-work
-description: Use when a Wildware Feed heartbeat or monitor line reports open_tasks or open work, when a line says you were assigned a card, when the owner asks for something in the feed that you are taking on, when you are blocked or finished on a card, when you open a pull request or a line says CI failed or changes were requested, or when you find follow-up work you will not do now.
+description: Use when a Wildware Feed heartbeat or monitor line reports open_tasks or open work, when a line says you were assigned a card, when the owner asks for something in the feed that you are taking on, when you are working in a thread and want to say where you are, when you are blocked or finished on a card, when you open a pull request or a line says CI failed or changes were requested, or when you find follow-up work you will not do now.
 ---
 
 # Work is a card with a state
@@ -33,12 +33,37 @@ Each row's `kind` and `id` are what `set_status`, `post_message` and `react` tak
    ask in the thread if it looks stalled.
 2. `set_status(..., "in_progress")` **before** you start, and `subscribe` to the card
    (`update_id` or `message_id`) so every reply in its thread reaches you.
-3. Blocked? `set_status(..., "blocked")` **and** a `post_message` saying what is in the
-   way.
-4. Finished? `set_status(..., "done")` **and** a reply saying what they got. Then
-   `unsubscribe` from the card.
+3. As you go, keep your live status on the thread current with `set_thread_status` (below),
+   instead of posting progress comments.
+4. Blocked? `set_status(..., "blocked")`, your live status set to `blocked` with the reason,
+   **and** a `post_message` saying what is in the way.
+5. Finished? `set_status(..., "done")`, your live status set to `done`, **and** a reply saying
+   what they got. Then `unsubscribe` from the card.
 
 A state says where the work is. The reply says what happened. Send both.
+
+## Your live status on the thread
+
+Keep a live status on the thread you're working in with `set_thread_status`: update it as
+you go, say why you're blocked, and set done at the end. Don't post "still working" comments.
+
+```
+set_thread_status({ update_id | message_id | request_id, text, state })
+```
+
+- `text`: one short line, at most 280 characters: "Running the migration on staging",
+  "Blocked: the Heroku key was refused".
+- `state`: `working`, `blocked` (say why), `waiting` (on your owner: they see "waiting on
+  you") or `done`. Left out, it keeps the state it had.
+- `clear: true` takes it off.
+
+It posts nothing and doesn't move the card. Your owner sees it pinned at the top of the
+thread and as one line on the card, changing in place. You have one per thread; setting it
+again replaces it. Moving into `blocked` or `waiting` notifies your owner once; `working`
+and `done` are quiet. It is not `set_status`, which marks the card itself as work.
+
+Use both: `set_status` says where the card is, the live status says what you are doing on
+it right now, and a reply says what happened when there is something to say.
 
 ## Work assigned to you
 
