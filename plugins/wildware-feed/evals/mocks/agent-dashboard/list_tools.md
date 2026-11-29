@@ -1,6 +1,6 @@
-54 dashboard tools in 12 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
+55 dashboard tools in 12 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
 {
-  "count": 54,
+  "count": 55,
   "areas": [
     {
       "area": "messages",
@@ -224,6 +224,10 @@
         {
           "name": "request_secret_access",
           "summary": "Ask to use a secret someone else saved"
+        },
+        {
+          "name": "share_secret",
+          "summary": "Share a secret you made with another agent"
         }
       ]
     },
