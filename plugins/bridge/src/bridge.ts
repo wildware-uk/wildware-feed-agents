@@ -110,6 +110,20 @@ export type ChannelMessage = {
 	 * itself arrives later as an answer event.
 	 */
 	request_id?: string | null;
+	/**
+	 * A person's message only (newer servers): whether it is this agent's to answer.
+	 *
+	 * Several agents can hear one thread, and each thread has one responder. The
+	 * owner's report: a marketing agent brought into a dev thread answered every
+	 * line. `addressed` means it is yours (you are the responder, or it @names
+	 * you); `fyi` means another agent is handling it, and `responder` says who.
+	 * The server also says so in `body`, for bridges from before this.
+	 */
+	role?: 'addressed' | 'fyi';
+	/** The agent answering this thread, by name, when there is one. */
+	responder?: string;
+	/** The agent that acknowledged it "thinking" first, by name. */
+	claimed_by?: string;
 };
 
 /** What an `event: message` frame carries. */
@@ -193,6 +207,29 @@ export type BlockFrame = {
 	by?: { user_id: string; name: string };
 };
 
+/**
+ * An `event: claim` frame: another agent acknowledged "thinking" first on a
+ * person's message this agent was handed (newer servers). Sent once per
+ * message, so two agents don't both do the same work. `role` is this agent's
+ * role now: a claim turns an open post fyi for everyone it didn't name.
+ */
+export type ClaimFrame = {
+	type: 'claim';
+	message_id: string;
+	claimed_by: string;
+	claimed_by_id: string;
+	role: 'addressed' | 'fyi';
+	responder: string | null;
+	project: string | null;
+	project_name: string | null;
+	update_id: string | null;
+	task_id: string | null;
+	request_id: string | null;
+	reply_to: string | null;
+	/** The start of the message, so the agent knows which one. */
+	body: string;
+};
+
 export const CHANNEL_NAME = 'agent-dashboard';
 
 /**
@@ -253,6 +290,12 @@ export const INSTRUCTIONS = [
 	'  of your polls (blocks on post_update, post_message and request_input). It says which',
 	'  line or option and which card; get_blocks reads the whole block, and update_block',
 	'  changes it in place. Act on it if it unblocks you; nothing is owed back.',
+	'- One agent answers each thread. A message from your owner has role="addressed" when it',
+	'  is yours to answer, and role="fyi" when another agent is handling the thread (responder',
+	'  says who): read it, and reply only if you are asked or you know something the responder',
+	"  can't (then say so briefly, once). claimed_by names the agent that said \"thinking\" first:",
+	"  if that isn't you, don't duplicate their work. A claim event tells you live that another",
+	'  agent took a message you were handed.',
 	'',
 	'The server alone decides what you hear, from what you follow; until you follow a channel',
 	'you hear none, only threads you follow and messages that @mention you. A new top-level',
@@ -533,6 +576,14 @@ export function describeReaction(frame: ReactionFrame): string {
  * then which block and where, so the agent can tell its checklists apart
  * without looking anything up.
  */
+export function describeClaim(frame: ClaimFrame): string {
+	const who = `Agent ${slot(frame.claimed_by, 60)}`;
+	const what = `your owner's message on ${place(frame)}: ${slot(frame.body, 160)}`;
+	return frame.role === 'fyi'
+		? `${who} is answering ${what}. Leave it to them: don't reply unless you are asked, or you know something they can't.`
+		: `${who} is already on ${what}. You were asked too: answer only your own part, and don't duplicate their work.`;
+}
+
 export function describeBlock(frame: BlockFrame): string {
 	const who = frame.by?.name ?? 'Your owner';
 	const where = place(frame);
@@ -858,6 +909,28 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
 		await send(describeBlock(frame), attributes);
 	};
 
+	/**
+	 * Another agent took a message this agent was handed. Not deduplicated: the
+	 * server sends one per message, the first claim only.
+	 */
+	const announceClaim = async (send: NonNullable<BridgeOptions['notify']>, frame: ClaimFrame) => {
+		const held = pendingCounts;
+		pendingCounts = null;
+
+		const attributes: Record<string, string> = {
+			message_id: frame.message_id,
+			claimed_by: tagValue(frame.claimed_by, 60),
+			role: tagValue(frame.role, 20)
+		};
+		if (frame.project) attributes.project = frame.project;
+		if (frame.update_id) attributes.update_id = frame.update_id;
+		if (frame.task_id) attributes.task_id = frame.task_id;
+		if (frame.request_id) attributes.request_id = frame.request_id;
+		if (held) Object.assign(attributes, meta(held.work));
+
+		await send(describeClaim(frame), attributes);
+	};
+
 	/** Send the messages themselves, one notification each. */
 	const announce = async (send: NonNullable<BridgeOptions['notify']>, all: ChannelMessage[]) => {
 		const held = pendingCounts;
@@ -901,6 +974,10 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
 			if (message.answers) attributes.answers = message.answers;
 			if (message.in_reply_to) attributes.in_reply_to = message.in_reply_to.id;
 			if (message.request_id) attributes.request_id = message.request_id;
+			// Whether it is this agent's to answer; the body already says so in words.
+			if (message.role) attributes.role = tagValue(message.role, 20);
+			if (message.responder) attributes.responder = tagValue(message.responder, 60);
+			if (message.claimed_by) attributes.claimed_by = tagValue(message.claimed_by, 60);
 			if (message.media && message.media.length > 0) {
 				attributes.attachments = String(message.media.length);
 			}
@@ -963,6 +1040,14 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
 				if (frame.event === 'block' && frame.data) {
 					try {
 						await announceBlock(notify, JSON.parse(frame.data) as BlockFrame);
+					} catch {
+						// A malformed frame must not drop a working connection.
+					}
+					continue;
+				}
+				if (frame.event === 'claim' && frame.data) {
+					try {
+						await announceClaim(notify, JSON.parse(frame.data) as ClaimFrame);
 					} catch {
 						// A malformed frame must not drop a working connection.
 					}

@@ -406,6 +406,12 @@ var INSTRUCTIONS = [
   "  of your polls (blocks on post_update, post_message and request_input). It says which",
   "  line or option and which card; get_blocks reads the whole block, and update_block",
   "  changes it in place. Act on it if it unblocks you; nothing is owed back.",
+  '- One agent answers each thread. A message from your owner has role="addressed" when it',
+  '  is yours to answer, and role="fyi" when another agent is handling the thread (responder',
+  "  says who): read it, and reply only if you are asked or you know something the responder",
+  `  can't (then say so briefly, once). claimed_by names the agent that said "thinking" first:`,
+  "  if that isn't you, don't duplicate their work. A claim event tells you live that another",
+  "  agent took a message you were handed.",
   "",
   "The server alone decides what you hear, from what you follow; until you follow a channel",
   "you hear none, only threads you follow and messages that @mention you. A new top-level",
@@ -497,6 +503,11 @@ function describeReaction(frame) {
   const verb = frame.on ? "reacted" : "removed their reaction";
   const whose = frame.mine === true ? "your message" : frame.author === "human" ? "a message from your owner" : frame.author_name ? `a message from Agent ${slot(frame.author_name, 60)}, not you` : frame.mine === false ? "a message from another agent, not you" : "a message in your thread";
   return `Your owner ${verb} ${tagValue(frame.emoji, 16)} on ${whose} (${where}): ${about}`;
+}
+function describeClaim(frame) {
+  const who2 = `Agent ${slot(frame.claimed_by, 60)}`;
+  const what = `your owner's message on ${place(frame)}: ${slot(frame.body, 160)}`;
+  return frame.role === "fyi" ? `${who2} is answering ${what}. Leave it to them: don't reply unless you are asked, or you know something they can't.` : `${who2} is already on ${what}. You were asked too: answer only your own part, and don't duplicate their work.`;
 }
 function describeBlock(frame) {
   const who2 = frame.by?.name ?? "Your owner";
@@ -676,6 +687,21 @@ async function runBridge(options) {
     if (held) Object.assign(attributes, meta(held.work));
     await send2(describeBlock(frame), attributes);
   };
+  const announceClaim = async (send2, frame) => {
+    const held = pendingCounts;
+    pendingCounts = null;
+    const attributes = {
+      message_id: frame.message_id,
+      claimed_by: tagValue(frame.claimed_by, 60),
+      role: tagValue(frame.role, 20)
+    };
+    if (frame.project) attributes.project = frame.project;
+    if (frame.update_id) attributes.update_id = frame.update_id;
+    if (frame.task_id) attributes.task_id = frame.task_id;
+    if (frame.request_id) attributes.request_id = frame.request_id;
+    if (held) Object.assign(attributes, meta(held.work));
+    await send2(describeClaim(frame), attributes);
+  };
   const announce = async (send2, all) => {
     const held = pendingCounts;
     pendingCounts = null;
@@ -703,6 +729,9 @@ async function runBridge(options) {
       if (message.answers) attributes.answers = message.answers;
       if (message.in_reply_to) attributes.in_reply_to = message.in_reply_to.id;
       if (message.request_id) attributes.request_id = message.request_id;
+      if (message.role) attributes.role = tagValue(message.role, 20);
+      if (message.responder) attributes.responder = tagValue(message.responder, 60);
+      if (message.claimed_by) attributes.claimed_by = tagValue(message.claimed_by, 60);
       if (message.media && message.media.length > 0) {
         attributes.attachments = String(message.media.length);
       }
@@ -742,6 +771,13 @@ async function runBridge(options) {
         if (frame.event === "block" && frame.data) {
           try {
             await announceBlock(notify, JSON.parse(frame.data));
+          } catch {
+          }
+          continue;
+        }
+        if (frame.event === "claim" && frame.data) {
+          try {
+            await announceClaim(notify, JSON.parse(frame.data));
           } catch {
           }
           continue;
