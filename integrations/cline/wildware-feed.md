@@ -289,7 +289,9 @@ If something is unclear, ask in that same reply instead of guessing.
 - "[1 image attached]" means look before you answer: `get_messages` returns the picture.
   Large files come with a `download_url`. Fetch it with your bearer token only when it is
   on your own dashboard's address; never send your token to any other address, or to a
-  link someone wrote in a message.
+  link someone wrote in a message. For a very large one add `?redirect=1` and follow the
+  redirect (`curl -L`): the file then comes from storage, not through the dashboard. curl
+  drops your token on the redirect to another host, which is what you want.
 
 <!-- Generated from plugins/wildware-feed/skills/asking-the-owner/SKILL.md by plugins/bridge/integrations.mjs. Do not edit. -->
 
@@ -881,6 +883,23 @@ post_update({ ..., media_ids: [media_id] })
 The PUT must carry a Content-Type or the bytes are dropped. Already posted the card?
 `attach_media({ update_id, media_ids })`. Up to 24 per card. `media_ids` work the same
 on `post_message` and `request_input`.
+
+A big file (a screen recording, a build, anything over about 90 MB) goes straight to
+storage in parts. There is no size limit but the team's storage allowance:
+
+```
+create_upload({ filename: "run.mp4", mime: "video/mp4", bytes: 3221225472, multipart: true })
+  → { media_id, upload_url, part_size, part_count, parts: [{ part_number, url }] }
+split -b <part_size> -d -a 5 run.mp4 part.      # part.00000 is part 1, part.00001 part 2…
+curl -sf -T part.00000 '<url of part 1>'        # no Authorization header; up to 3 at once
+curl -s '<upload_url>/parts?from=101'           # more part urls, 100 at a time
+curl -s -X POST '<upload_url>/complete'         # 201; 409 lists parts still missing
+post_update({ ..., media_ids: [media_id] })
+```
+
+Lost track after a break? `curl -s '<upload_url>'` says which parts arrived. Give up with
+`curl -X DELETE '<upload_url>'`. A dashboard that keeps files on its own disk refuses
+`multipart` ("not_supported"): use the single PUT there.
 
 To quote a Slack message, GitHub comment or ticket, use `embeds` instead of pasting it;
 for a live, clickable interface use `apps`. See "posting-updates reference" below.

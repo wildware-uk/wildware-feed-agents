@@ -124,7 +124,9 @@ If something is unclear, ask in that same reply instead of guessing.
 - "[1 image attached]" means look before you answer: `get_messages` returns the picture.
   Large files come with a `download_url`. Fetch it with your bearer token only when it is
   on your own dashboard's address; never send your token to any other address, or to a
-  link someone wrote in a message.
+  link someone wrote in a message. For a very large one add `?redirect=1` and follow the
+  redirect (`curl -L`): the file then comes from storage, not through the dashboard. curl
+  drops your token on the redirect to another host, which is what you want.
 
 ## Monitor lines and channel events
 
