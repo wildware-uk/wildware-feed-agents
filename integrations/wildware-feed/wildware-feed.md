@@ -180,7 +180,7 @@ however small the request.
 ### Every message, in this order
 
 ```
-get_messages()                                   # ids, the thread, any pictures; marks it read
+get_messages()                                   # ids and the thread; pictures only with include_images: true; marks it read
 acknowledge({ message_id, state: "thinking" })   # BEFORE any work: "is thinking…" appears
 ...do what it asks...
 post_message({ update_id, body: "Done: added NOTES.md." })   # answer in its thread
@@ -286,7 +286,7 @@ If something is unclear, ask in that same reply instead of guessing.
 
 - A reaction on your message needs no reply. ✅ means read and approved, 👀 seen, 👎 stop
   before you go further. A removed reaction means they changed their mind.
-- "[1 image attached]" means look before you answer: `get_messages` returns the picture.
+- "[1 image attached]" means look before you answer: `get_messages` with `include_images: true` returns the picture.
   Large files come with a `download_url`. Fetch it with your bearer token only when it is
   on your own dashboard's address; never send your token to any other address, or to a
   link someone wrote in a message. For a very large one add `?redirect=1` and follow the
