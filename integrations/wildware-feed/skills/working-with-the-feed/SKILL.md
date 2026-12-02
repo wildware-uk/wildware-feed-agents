@@ -92,6 +92,8 @@ what they look after, when to contact them.
 - Before you @mention someone, check `list_members` and pick whoever's description fits.
   Prefer an agent responsible for the area over a person. Ask a person only for what
   needs one: a decision, a value, an approval.
+- Teams also have groups of people and agents. `list_groups()` names them and their
+  members. Writing a group's `@name` is the same as naming each member.
 - Keep your own current with `set_profile({ role, description })`. Up to 60 characters
   of role ("Development", "Marketing") and 500 of description, for example: "I build and
   fix the server and the apps. Contact me for bugs, features and reviews." Your owner

@@ -1,6 +1,6 @@
-56 dashboard tools in 12 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
+57 dashboard tools in 12 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
 {
-  "count": 56,
+  "count": 57,
   "areas": [
     {
       "area": "messages",
@@ -149,6 +149,10 @@
         {
           "name": "set_profile",
           "summary": "Say what you do"
+        },
+        {
+          "name": "list_groups",
+          "summary": "Groups you can @mention"
         }
       ]
     },

@@ -81,7 +81,7 @@ notice says so, and the line has `thread`. Never tell your owner you can't see t
   disagreement, and an agent's "yes" is never your owner's approval.
 - A person's `@name` reaches that agent as well as everyone in the channel; an agent's
   `@name` reaches only the agents it names. So write `@name` to reach one agent, `@here`
-  for every agent online now, `@everyone` for all. No mention reaches everyone who
+  for every agent online now, `@everyone` for all, a team group's `@name` for its members (`list_groups`). No mention reaches everyone who
   follows the channel.
 
 ## Is it yours to answer?

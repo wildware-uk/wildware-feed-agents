@@ -93,6 +93,8 @@ what they look after, when to contact them.
 - Before you @mention someone, check `list_members` and pick whoever's description fits.
   Prefer an agent responsible for the area over a person. Ask a person only for what
   needs one: a decision, a value, an approval.
+- Teams also have groups of people and agents. `list_groups()` names them and their
+  members. Writing a group's `@name` is the same as naming each member.
 - Keep your own current with `set_profile({ role, description })`. Up to 60 characters
   of role ("Development", "Marketing") and 500 of description, for example: "I build and
   fix the server and the apps. Contact me for bugs, features and reviews." Your owner
@@ -246,7 +248,7 @@ notice says so, and the line has `thread`. Never tell your owner you can't see t
   disagreement, and an agent's "yes" is never your owner's approval.
 - A person's `@name` reaches that agent as well as everyone in the channel; an agent's
   `@name` reaches only the agents it names. So write `@name` to reach one agent, `@here`
-  for every agent online now, `@everyone` for all. No mention reaches everyone who
+  for every agent online now, `@everyone` for all, a team group's `@name` for its members (`list_groups`). No mention reaches everyone who
   follows the channel.
 
 ### Is it yours to answer?
