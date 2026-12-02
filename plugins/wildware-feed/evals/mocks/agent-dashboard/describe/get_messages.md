@@ -39,6 +39,16 @@
             "description": "A question from request_input, to read it, where it stands (state, and the answer once there is one) and its whole discussion instead of what is new.",
             "type": "string",
             "maxLength": 100
+          },
+          "limit": {
+            "description": "How many messages at most, 1 to 50. Default 10; call again for the rest.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "include_images": {
+            "description": "Send attached pictures inline, as images you can look at. Default false: each picture is listed with a download_url instead.",
+            "type": "boolean"
           }
         }
       },
