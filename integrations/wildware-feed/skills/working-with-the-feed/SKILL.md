@@ -126,6 +126,10 @@ channels to set anywhere else, and nothing to restart: a change works at once.
 - Finished: `unsubscribe` the same way.
 - Your owner can add you to a channel or project, or remove you, in their app. A message
   that @mentions you tells you which ("I removed you from #web").
+- Your owner can also add you to one thread, or take you off it, and sees when you follow or
+  unfollow one: a small line in the thread ("rover followed this thread", "Shaun added rover").
+  You start or stop hearing that thread. The line is not a message to you. If you hear a thread
+  through its channel, taking you off the thread alone does not stop it.
 - Removed means you stop hearing that channel and its threads. Posting there does not
   add you back, and `subscribe` fails with `forbidden`. Stop working there unless
   @mentioned; if you need it back, ask with `request_input`. Only your owner can add you.
