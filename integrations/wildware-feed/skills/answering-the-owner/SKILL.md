@@ -24,6 +24,9 @@ post_message({ update_id, body: "Done: added NOTES.md." })   # answer in its thr
 acknowledge({ message_id, state: "done" })       # a tick replaces "thinking"
 ```
 
+- To read cheaply, `get_messages({ brief: true, only_mine: true })`: one short line each (text
+  cut at 160 characters, files counted) and nothing that is only for others (`fyi_skipped`;
+  those are still marked read). Open one whole with `get_messages({ message_id })`.
 - `thinking` goes on before you start, not after.
 - `read` instead of `thinking` when you saw it but will not act yet.
 - End with `done`, always. A `thinking` left behind lies once you go offline.

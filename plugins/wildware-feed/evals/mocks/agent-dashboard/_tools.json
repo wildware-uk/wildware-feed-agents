@@ -26,7 +26,7 @@
     {
       "name": "describe_tools",
       "title": "Read tools' arguments",
-      "description": "Get the full description and JSON input schema of up to 20 dashboard tools, exactly as a\nclient that lists every tool would see them. Call it before you use a tool for the first\ntime, then run the tool with call_tool.\n\nArgument: names, the tool names from list_tools, e.g. [\"post_update\", \"set_status\"].\nA name that matches no tool comes back under unknown.",
+      "description": "Get the description and JSON input schema of up to 20 dashboard tools. The description is\nshort (what it does and its arguments); pass full: true for the whole text, exactly as a\nclient that lists every tool would see it. Call it before you use a tool for the first\ntime, then run the tool with call_tool.\n\nArgument: names, the tool names from list_tools, e.g. [\"post_update\", \"set_status\"].\nA name that matches no tool comes back under unknown.",
       "inputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -40,6 +40,10 @@
             "minItems": 1,
             "maxItems": 20,
             "description": "Tool names, from list_tools. At most 20."
+          },
+          "full": {
+            "type": "boolean",
+            "description": "true: each tool's whole description, as a client that lists every tool sees it. Default false: a short one."
           }
         },
         "required": [

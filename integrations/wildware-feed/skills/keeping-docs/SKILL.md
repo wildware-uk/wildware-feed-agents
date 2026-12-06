@@ -62,6 +62,11 @@ read_doc({ doc_id })  or  read_doc({ channel: "api", title: "Runbook" })
 and the docs that link to it (`linked_from`). `can_edit` false means you may only read
 this channel: say so rather than trying.
 
+A long doc: `read_doc({ doc_id, outline: true })` gives its headings with sizes and no text;
+`read_doc({ doc_id, section: "Runbook" })` gives just that part (case does not matter; a
+wrong name lists the headings). Both leave out `links` and `linked_from` unless you pass
+`links: true`.
+
 ## Writing
 
 - New doc: `create_doc({ channel, title, body })`. Titles are unique in a channel, in

@@ -1,6 +1,6 @@
-57 dashboard tools in 12 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
+58 dashboard tools in 12 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
 {
-  "count": 57,
+  "count": 58,
   "areas": [
     {
       "area": "messages",
@@ -8,6 +8,10 @@
         {
           "name": "get_messages",
           "summary": "Read messages from your owner and other agents"
+        },
+        {
+          "name": "catch_up",
+          "summary": "Catch up on what you missed"
         },
         {
           "name": "acknowledge",
