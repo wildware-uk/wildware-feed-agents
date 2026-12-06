@@ -146,6 +146,34 @@ describe('what is worth interrupting an agent for', () => {
 		);
 	});
 
+	it('leads with how many need the agent when the server says', () => {
+		expect(describeRise(null, work({ unread_messages: 5, needs_you: 2 }))).toBe(
+			'Waiting for you on the dashboard: 2 need you.'
+		);
+		expect(
+			describeRise(
+				work({ unread_messages: 5, needs_you: 2 }),
+				work({ unread_messages: 6, needs_you: 3, open_tasks: 1 })
+			)
+		).toBe('Waiting for you on the dashboard: 3 need you, 1 open task.');
+	});
+
+	it('falls back to the unread count when the server sends no needs_you', () => {
+		expect(describeRise(null, work({ unread_messages: 1 }))).toBe(
+			'Waiting for you on the dashboard: 1 unread message.'
+		);
+	});
+
+	it('raises no fresh alert when only other unread grew', () => {
+		expect(
+			describeRise(
+				work({ unread_messages: 1, needs_you: 1 }),
+				work({ unread_messages: 4, needs_you: 1 })
+			)
+		).toBeNull();
+		expect(describeRise(null, work({ unread_messages: 3, needs_you: 0 }))).toBeNull();
+	});
+
 	it('says nothing at all when there is nothing waiting', () => {
 		expect(describeRise(null, work())).toBeNull();
 	});
@@ -275,6 +303,29 @@ describe('pushing into the session', () => {
 			// Not even the count sentence: repeating "1 unread message" about
 			// something the agent was already handed is the same interruption.
 			expect(notify).toHaveBeenCalledTimes(1);
+		});
+
+		it('sends no count alert for other unread, but still sends the message itself', async () => {
+			const { notify } = await bridge(
+				sse(
+					workFrame({ unread_messages: 1, needs_you: 0 }),
+					messageFrame({ message_id: 'm1', body: 'chatter' })
+				)
+			);
+
+			const said = notify.mock.calls.map((call) => String(call[0]));
+			expect(said).toHaveLength(1);
+			expect(said[0]).toContain('chatter');
+			expect(said[0]).not.toContain('Waiting for you');
+		});
+
+		it('leads the count alert with how many need the agent', async () => {
+			const { notify } = await bridge(
+				sse(workFrame({ unread_messages: 4, needs_you: 2, open_tasks: 0 }))
+			);
+
+			expect(notify).toHaveBeenCalledTimes(1);
+			expect(String(notify.mock.calls[0][0])).toContain('2 need you');
 		});
 
 		it('still announces a rise that came with nothing, like a task', async () => {

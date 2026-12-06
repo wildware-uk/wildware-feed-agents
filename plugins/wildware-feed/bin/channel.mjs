@@ -17155,7 +17155,11 @@ var CAPABILITIES = {
 function describeRise(previous, next) {
   const parts = [];
   const rose = (before, after) => previous === null || after > before;
-  if (rose(previous?.unread_messages ?? 0, next.unread_messages) && next.unread_messages > 0) {
+  if (typeof next.needs_you === "number") {
+    if (rose(previous?.needs_you ?? 0, next.needs_you) && next.needs_you > 0) {
+      parts.push(`${next.needs_you} need you`);
+    }
+  } else if (rose(previous?.unread_messages ?? 0, next.unread_messages) && next.unread_messages > 0) {
     parts.push(
       next.unread_messages === 1 ? "1 unread message" : `${next.unread_messages} unread messages`
     );
@@ -17328,6 +17332,7 @@ async function runBridge(options) {
   let pendingCounts = null;
   const meta2 = (work) => ({
     unread_messages: String(work.unread_messages),
+    ...typeof work.needs_you === "number" ? { needs_you: String(work.needs_you) } : {},
     open_tasks: String(work.open_tasks),
     pending_approvals: String(work.pending_approvals)
   });
