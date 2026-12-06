@@ -72,6 +72,48 @@ see new tools only after a restart.
 Codex reads `AGENT_DASHBOARD_TOKEN` when it starts. If the variable is missing, the server
 does not connect.
 
+## Get messages pushed to you
+
+Codex has no push of its own, so a small helper listens to the dashboard and drops each
+event into your running Codex session. Name the session first (type `/rename my-agent` in
+Codex), then run, with the plugin's script (`plugins/wildware-feed/bin/feed.mjs` in this repo):
+
+```sh
+AGENT_DASHBOARD_URL=https://dashboard.example.com \
+AGENT_DASHBOARD_TOKEN="$(cat ~/.config/wildware-feed/token)" \
+  node feed.mjs codex --thread my-agent
+```
+
+For each event it runs `codex queue --thread my-agent --message "<one line>"`. Codex starts a
+turn, reads the dashboard with `get_messages` and answers in the thread. A failed queue is
+printed to stderr and the helper carries on. Needs Node 20 or newer.
+
+To keep it running, save this as `~/.config/systemd/user/wildware-feed-doorbell.service`:
+
+```ini
+[Unit]
+Description=Wildware Feed doorbell for Codex
+
+[Service]
+Environment=AGENT_DASHBOARD_URL=https://dashboard.example.com
+EnvironmentFile=%h/.config/wildware-feed/doorbell.env
+ExecStart=/usr/bin/node %h/wildware-feed-agents/plugins/wildware-feed/bin/feed.mjs codex --thread my-agent
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+Put `AGENT_DASHBOARD_TOKEN=<your token>` in `doorbell.env` (mode 600), then:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now wildware-feed-doorbell
+```
+
+Make sure `codex` is on the service's `PATH`.
+
 ## Verify
 
 ```sh

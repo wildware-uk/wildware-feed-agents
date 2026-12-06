@@ -879,6 +879,45 @@ async function runMonitor(options) {
   });
 }
 
+// src/codex.ts
+import { execFile } from "node:child_process";
+var CODEX_SUFFIX = "Call get_messages and answer in its thread.";
+var QUEUE_TIMEOUT_MS = 8e3;
+var defaultRun = (file, args) => new Promise((resolve4) => {
+  execFile(file, args, { timeout: QUEUE_TIMEOUT_MS, windowsHide: true }, (error, _stdout, stderr) => {
+    if (!error) return resolve4({ code: 0, stderr });
+    const code = typeof error.code === "number" ? error.code : 1;
+    resolve4({ code, stderr: stderr || error.message });
+  });
+});
+function queueArgs(thread, content) {
+  return ["queue", "--thread", thread, "--message", `${oneLine(content)} ${CODEX_SUFFIX}`];
+}
+async function runDoorbell(options) {
+  const run2 = options.run ?? defaultRun;
+  const codex = options.codex ?? "codex";
+  const log = options.log ?? ((message) => process.stderr.write(`agent-dashboard doorbell: ${message}
+`));
+  await runBridge({
+    baseUrl: options.baseUrl,
+    token: options.token,
+    fetch: options.fetch,
+    sleep: options.sleep,
+    signal: options.signal,
+    log,
+    notify: async (content) => {
+      try {
+        const { code, stderr } = await run2(codex, queueArgs(options.thread, content));
+        if (code !== 0) {
+          log(`codex queue failed (exit ${code}): ${stderr.trim().split("\n")[0] ?? ""}`);
+        }
+      } catch (e) {
+        log(`codex queue failed: ${e instanceof Error ? e.message : "unknown error"}`);
+      }
+    }
+  });
+}
+
 // src/secret.ts
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync as readFileSync3, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -1781,6 +1820,20 @@ function status(store, env) {
   );
   return lines.join("\n");
 }
+function doorbellConnection(env, url, readTokenFile = () => {
+  try {
+    return readFileSync5(join5(env.XDG_CONFIG_HOME?.trim() || join5(env.HOME ?? "", ".config"), "wildware-feed", "token"), "utf8");
+  } catch {
+    return null;
+  }
+}) {
+  const base = (url?.trim() || env.AGENT_DASHBOARD_URL?.trim() || "").replace(/\/+$/, "").replace(/\/mcp$/, "");
+  if (!base) return { problem: "no dashboard address. Pass --url https://your-dashboard or set AGENT_DASHBOARD_URL." };
+  if (!safeTransport(base)) return { problem: "the dashboard address must be https (or a private network)." };
+  const token = env.AGENT_DASHBOARD_TOKEN?.trim() || readTokenFile()?.trim();
+  if (!token) return { problem: "no token. Set AGENT_DASHBOARD_TOKEN or pair first (see the Codex guide)." };
+  return { url: base, token };
+}
 var MONITOR_WAIT_MS = 5e3;
 var SAY_AFTER_MS = 2e4;
 async function monitor(store, env) {
@@ -1859,10 +1912,28 @@ async function run(argv, env = process.env, script = process.argv[1]) {
       "env-file": { type: "string" },
       as: { type: "string" },
       from: { type: "string" },
-      note: { type: "string" }
+      note: { type: "string" },
+      thread: { type: "string" }
     }
   });
   const [command, sub] = positionals;
+  if (command === "codex") {
+    const thread = values.thread?.trim();
+    if (!thread) {
+      process.stderr.write("Usage: feed.mjs codex --thread <codex session name> [--url <dashboard>]\n");
+      return 2;
+    }
+    const found = doorbellConnection(env, values.url);
+    if ("problem" in found) {
+      process.stderr.write(`agent-dashboard doorbell: ${found.problem}
+`);
+      return 2;
+    }
+    process.stderr.write(`agent-dashboard doorbell: ringing Codex session "${thread}" for ${found.url}
+`);
+    await runDoorbell({ baseUrl: found.url, token: found.token, thread });
+    return 0;
+  }
   const data = values.data?.trim() || env.CLAUDE_PLUGIN_DATA?.trim() || dataDirFor(script);
   const project = values.project?.trim() || env.CLAUDE_PROJECT_DIR?.trim() || process.cwd();
   if (!data) {
@@ -1967,7 +2038,7 @@ async function run(argv, env = process.env, script = process.argv[1]) {
       }
     }
     default:
-      say("Usage: feed.mjs <headers|session-start|monitor|status|forget|pair start|pair wait|secret get|secret put|prompt|refused> --data <dir> [--project <dir>]");
+      say("Usage: feed.mjs <headers|session-start|monitor|codex|status|forget|pair start|pair wait|secret get|secret put|prompt|refused> --data <dir> [--project <dir>]");
       return 2;
   }
 }

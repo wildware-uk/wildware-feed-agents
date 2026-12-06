@@ -4,6 +4,7 @@
  *   headers       the MCP header helper: prints {"Authorization": "Bearer …"}
  *   session-start the SessionStart hook: saves settings, prints the reminder
  *   monitor       the background monitor (one line per event on stdout)
+ *   codex         a doorbell for Codex: `codex queue` into a named session per event
  *   pair start    ask the owner to let this project join, print the code
  *   pair wait     wait for their decision and save the token
  *   status        say whether this project is paired, and as whom
@@ -22,10 +23,11 @@
 import { parseArgs } from 'node:util';
 import { basename, dirname, join, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
-import { sameOrigin, Store, writeSecret, type Resolved } from './store';
+import { safeTransport, sameOrigin, Store, writeSecret, type Resolved } from './store';
 import { startPairing, waitForPairing } from './pair';
 import { channelIsLive, CLAIM_EVERY_MS } from './claim';
 import { runMonitor } from './monitor';
+import { runDoorbell } from './codex';
 import { getSecret, putSecret, SecretError } from './secret';
 import { watch } from './follow';
 import { permissionPrompt, promptsOn, reportRefusals, type Dashboard, type HookInput } from './prompts';
@@ -201,6 +203,30 @@ function status(store: Store, env: NodeJS.ProcessEnv): string {
 	return lines.join('\n');
 }
 
+/**
+ * What the Codex doorbell connects with. There is no plugin data folder outside Claude Code, so
+ * it reads what Codex's own config reads: AGENT_DASHBOARD_URL (or --url) and AGENT_DASHBOARD_TOKEN,
+ * then the token file the connect guide saves. The same plain-http rule as every other token.
+ */
+export function doorbellConnection(
+	env: NodeJS.ProcessEnv,
+	url: string | undefined,
+	readTokenFile: () => string | null = () => {
+		try {
+			return readFileSync(join(env.XDG_CONFIG_HOME?.trim() || join(env.HOME ?? '', '.config'), 'wildware-feed', 'token'), 'utf8');
+		} catch {
+			return null;
+		}
+	}
+): { url: string; token: string } | { problem: string } {
+	const base = (url?.trim() || env.AGENT_DASHBOARD_URL?.trim() || '').replace(/\/+$/, '').replace(/\/mcp$/, '');
+	if (!base) return { problem: 'no dashboard address. Pass --url https://your-dashboard or set AGENT_DASHBOARD_URL.' };
+	if (!safeTransport(base)) return { problem: 'the dashboard address must be https (or a private network).' };
+	const token = env.AGENT_DASHBOARD_TOKEN?.trim() || readTokenFile()?.trim();
+	if (!token) return { problem: 'no token. Set AGENT_DASHBOARD_TOKEN or pair first (see the Codex guide).' };
+	return { url: base, token };
+}
+
 const MONITOR_WAIT_MS = 5_000;
 const SAY_AFTER_MS = 20_000;
 
@@ -294,10 +320,28 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			'env-file': { type: 'string' },
 			as: { type: 'string' },
 			from: { type: 'string' },
-			note: { type: 'string' }
+			note: { type: 'string' },
+			thread: { type: 'string' }
 		}
 	});
 	const [command, sub] = positionals;
+	if (command === 'codex') {
+		/* c8 ignore start -- the process wrapper; what it calls is tested. */
+		const thread = values.thread?.trim();
+		if (!thread) {
+			process.stderr.write('Usage: feed.mjs codex --thread <codex session name> [--url <dashboard>]\n');
+			return 2;
+		}
+		const found = doorbellConnection(env, values.url);
+		if ('problem' in found) {
+			process.stderr.write(`agent-dashboard doorbell: ${found.problem}\n`);
+			return 2;
+		}
+		process.stderr.write(`agent-dashboard doorbell: ringing Codex session "${thread}" for ${found.url}\n`);
+		await runDoorbell({ baseUrl: found.url, token: found.token, thread });
+		return 0;
+		/* c8 ignore stop */
+	}
 	const data = values.data?.trim() || env.CLAUDE_PLUGIN_DATA?.trim() || dataDirFor(script);
 	const project = values.project?.trim() || env.CLAUDE_PROJECT_DIR?.trim() || process.cwd();
 	if (!data) {
@@ -403,7 +447,7 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			}
 		}
 		default:
-			say('Usage: feed.mjs <headers|session-start|monitor|status|forget|pair start|pair wait|secret get|secret put|prompt|refused> --data <dir> [--project <dir>]');
+			say('Usage: feed.mjs <headers|session-start|monitor|codex|status|forget|pair start|pair wait|secret get|secret put|prompt|refused> --data <dir> [--project <dir>]');
 			return 2;
 	}
 }
