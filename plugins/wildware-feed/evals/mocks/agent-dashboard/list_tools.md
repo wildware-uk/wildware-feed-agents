@@ -1,6 +1,6 @@
-58 dashboard tools in 12 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
+59 dashboard tools in 12 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
 {
-  "count": 58,
+  "count": 59,
   "areas": [
     {
       "area": "messages",
@@ -24,6 +24,10 @@
         {
           "name": "edit_message",
           "summary": "Correct something you said"
+        },
+        {
+          "name": "fix_transcript",
+          "summary": "Fix what a voice note says"
         },
         {
           "name": "delete_message",
