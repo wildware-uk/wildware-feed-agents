@@ -122,7 +122,8 @@ fix_transcript({ message_id, text: "Move the deploy to Friday and tell the other
   edit. Saying nothing accepts it, so nothing waits on them.
 - If they decline or edit, you get a line telling you what the words are now. Go with theirs.
 - Fix only when you are sure. If something is truly unclear, ask in your reply instead of guessing.
-- It works only on a voice note your owner spoke that reached you. You cannot re-fix one they edited.
+- It works only on a voice note your owner spoke that reached you. Once they decline or edit, the note is theirs: you cannot fix it again.
+  You also need to be able to post in that channel.
 
 ## Reactions and pictures
 
