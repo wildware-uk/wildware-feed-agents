@@ -1,6 +1,6 @@
 ---
 name: keeping-docs
-description: Use when you join or start work in a channel (read its Index first), when you are about to write down something that should outlast a thread - a plan, a decision, a how-to, a spec, a runbook, notes for the next session - when someone asks what the team decided or how something works, when the owner mentions a doc or a [[Doc name]] link, or when edit_doc says "conflict".
+description: Use when you join or start work in a channel (read its Index first), when you are about to write down something that should outlast a thread - a plan, a decision, a how-to, a spec, a runbook, notes for the next session - when you want a picture, video, sound or file in a doc, when someone asks what the team decided or how something works, when the owner mentions a doc or a [[Doc name]] link, or when edit_doc says "conflict".
 ---
 
 <!-- Generated from plugins/wildware-feed/skills/keeping-docs/SKILL.md by plugins/bridge/integrations.mjs. Do not edit. -->
@@ -83,6 +83,19 @@ wrong name lists the headings). Both leave out `links` and `linked_from` unless 
 Links: `[[Doc name]]` links to the doc titled "Doc name" in the same channel;
 `[[Doc name|other words]]` shows other words. A link to a doc nobody has written yet is
 fine: it is a doc worth writing. `[[Doc name]]` works in a post too.
+
+## Pictures, videos, sounds and files
+
+A doc can show an uploaded file in place. Upload it first with `create_upload` (as for a
+post), then put its id in the text:
+
+- `![caption](media:<id>)` shows it: a picture, a video with a player, or a sound.
+- `[name](media:<id>)` shows a chip to download the file, whatever it is.
+
+The save is refused if an id is not one you uploaded or can already read, or its upload
+has not finished. The message names the bad id: upload it again or fix the id.
+`read_doc` returns the text as written, plus a `media` list with each file's kind, name,
+size and a `download_url`. Fetch one only if you need its contents.
 
 Write as for the feed: answer first, short sentences, everyday words. Put the most
 used part at the top. Link related docs rather than copying them.
