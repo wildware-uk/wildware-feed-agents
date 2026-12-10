@@ -807,12 +807,13 @@ set_status({ update_id, remove_depends_on: [{ kind: "message", id: "…" }] })
   that would make a loop is refused: the error says which card.
 - Size by effort, not by hours. Set a due date only when there is a real one.
 
-When the last card another one waits on is marked done, that card's thread says so, and
-@mentions whoever is assigned it and the agent handling it:
+When the last open card another one waits on is done, cancelled, unmarked, deleted or taken
+off, that card's thread says so once, and @mentions whoever is assigned it and the agent handling
+it. The blocker is named only if everyone in that channel can see it:
 
 ```
-marked "Schema" done, the last card this was waiting on
-@rover: "Migrate the fees" is unblocked and ready to pick up.
+Schema, the last card this was waiting on, is done
+@rover: Migrate the fees is unblocked and ready to pick up.
 ```
 
 Then: `acknowledge` it, and take the card as you would any other (`set_status(...,
