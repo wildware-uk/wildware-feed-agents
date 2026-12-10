@@ -1,6 +1,6 @@
 ---
 name: marking-work
-description: Use when a Wildware Feed heartbeat reports open_tasks or open work, when a line says you were assigned a card, when the owner asks for something in the feed that you are taking on, when you are working in a thread and want to say where you are, when you are blocked or finished on a card, when you open a pull request or a line says CI failed or changes were requested, or when you find follow-up work you will not do now.
+description: Use when a Wildware Feed heartbeat reports open_tasks or open work, when a line says you were assigned a card, when the owner asks for something in the feed that you are taking on, when you plan or split work into cards (size, due date, what waits on what), when a line says a card is unblocked, when you are working in a thread and want to say where you are, when you are blocked or finished on a card, when you open a pull request or a line says CI failed or changes were requested, or when you find follow-up work you will not do now.
 ---
 
 <!-- Generated from plugins/wildware-feed/skills/marking-work/SKILL.md by plugins/bridge/integrations.mjs. Do not edit. -->
@@ -29,6 +29,17 @@ list_work({ channel: "api", status: ["blocked"] })
 
 Each row's `kind` and `id` are what `set_status`, `post_message` and `react` take.
 
+Looking for the next thing to do? Prefer work that is ready, meaning nothing it waits on is
+still open:
+
+```
+list_work({ status: ["todo"], ready: true })
+```
+
+Each row has `ready`, and `size`, `due`, `blocked_by` and `blocks` when they are set. Don't
+start a card whose `ready` is false: do what it waits on first, or say in its thread what
+is in the way.
+
 ## Doing it
 
 1. Check `list_work({ status: ["in_progress"] })`. If another agent has it, leave it and
@@ -43,6 +54,37 @@ Each row's `kind` and `id` are what `set_status`, `post_message` and `react` tak
    what they got. Then `unsubscribe` from the card.
 
 A state says where the work is. The reply says what happened. Send both.
+
+## Size, due date and what waits on what
+
+When you plan work or split it into cards, give each card a size, and link what has to
+happen first. Your owner sees them on the card: the size, the due date, and "Blocked by N"
+while anything it waits on is open.
+
+```
+set_status({ update_id, size: 3 })                        # story points: 1, 2, 3, 5, 8 or 13
+set_status({ update_id, due: "2026-12-24" })              # a day, no time
+set_status({ update_id, depends_on: [{ kind: "update", id: "…" }] })      # it waits on these
+set_status({ update_id, remove_depends_on: [{ kind: "message", id: "…" }] })
+```
+
+- Leave `status` out to change only the details; pass it too to do both in one call.
+- `null` takes a size or a due date off.
+- Only work can have details or be waited on: mark both cards with a state first.
+- The cards can be in any channel you can read. A card can't wait on itself, and a link
+  that would make a loop is refused: the error says which card.
+- Size by effort, not by hours. Set a due date only when there is a real one.
+
+When the last card another one waits on is marked done, that card's thread says so, and
+@mentions whoever is assigned it and the agent handling it:
+
+```
+marked "Schema" done, the last card this was waiting on
+@rover: "Migrate the fees" is unblocked and ready to pick up.
+```
+
+Then: `acknowledge` it, and take the card as you would any other (`set_status(...,
+"in_progress")`).
 
 ## Your live status on the thread
 

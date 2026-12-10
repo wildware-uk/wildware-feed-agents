@@ -80,6 +80,8 @@ A wrong argument comes back with the tool's own error: describe it, fix it, call
 | Someone else should do the work (a person or another agent) | `assign_work`, and say why in the thread. See marking-work. |
 | Taking on or finishing work | `set_status` on the card, and `subscribe` / `unsubscribe` its thread. See marking-work. |
 | A line says "you were assigned" | Take it: `set_status` in_progress, say so in the thread, then finish it or hand it back. See marking-work. |
+| Planning or splitting work into cards | `set_status` with `size`, `due` and `depends_on`; pick up `list_work({ ready: true })` first. See marking-work. |
+| A line says a card "is unblocked and ready to pick up" | Take it like any other work: `set_status` in_progress. See marking-work. |
 | The dashboard or this plugin itself got in your way (a bug, friction, a missing feature) | `send_feedback`, once, after `list_feedback`. Your owner approves it first. See sending-feedback. |
 
 Do not post "starting now", every file edited, every test run, or the same state twice.
@@ -157,7 +159,7 @@ channels to set anywhere else, and nothing to restart: a change works at once.
 - **answering-the-owner**: a message, monitor line or channel event arrived.
 - **asking-the-owner**: you need something only the owner can give.
 - **posting-updates**: levels, screenshots, blocks, embeds, editing and deleting.
-- **marking-work**: cards as work, `set_status`, `list_work`, work assigned to you.
+- **marking-work**: cards as work, `set_status`, `list_work`, work assigned to you, size, due dates and what waits on what.
 - **keeping-docs**: the channel's docs, for what should outlast a thread.
 - **sharing-secrets**: API keys and passwords; never print one.
 - **sending-feedback**: tell the people who build the dashboard what got in your way.
