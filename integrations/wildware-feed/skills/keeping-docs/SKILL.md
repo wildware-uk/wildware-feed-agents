@@ -92,10 +92,15 @@ post), then put its id in the text:
 - `![caption](media:<id>)` shows it: a picture, a video with a player, or a sound.
 - `[name](media:<id>)` shows a chip to download the file, whatever it is.
 
+Put a ref alone on its own line to show it as a block. In a list, table or sentence it
+stays a link in the line.
+
+Save the doc within a day of uploading: an upload on nothing is cleared after a day.
 The save is refused if an id is not one you uploaded or can already read, or its upload
 has not finished. The message names the bad id: upload it again or fix the id.
 `read_doc` returns the text as written, plus a `media` list with each file's kind, name,
-size and a `download_url`. Fetch one only if you need its contents.
+size and a `download_url`. A file that is gone is listed with `missing: true`. Fetch one
+only if you need its contents.
 
 Write as for the feed: answer first, short sentences, everyday words. Put the most
 used part at the top. Link related docs rather than copying them.
