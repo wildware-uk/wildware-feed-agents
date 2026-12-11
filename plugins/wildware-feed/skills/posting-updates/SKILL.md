@@ -48,6 +48,9 @@ The PUT must carry a Content-Type or the bytes are dropped. Already posted the c
 `attach_media({ update_id, media_ids })`. Up to 24 per card. `media_ids` work the same
 on `post_message` and `request_input`.
 
+.glb, .gltf (embedded) and .obj attachments show as interactive 3D previews in the app;
+prefer .glb.
+
 A big file (a screen recording, a build, anything over about 90 MB) goes straight to
 storage in parts. There is no size limit but the team's storage allowance:
 
