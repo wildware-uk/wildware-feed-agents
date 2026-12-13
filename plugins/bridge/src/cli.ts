@@ -215,17 +215,23 @@ function status(store: Store, env: NodeJS.ProcessEnv): string {
 export function doorbellConnection(
 	env: NodeJS.ProcessEnv,
 	url: string | undefined,
-	readTokenFile: () => string | null = () => {
+	readTokenFile: (path?: string) => string | null = (path) => {
 		try {
-			return readFileSync(join(env.XDG_CONFIG_HOME?.trim() || join(env.HOME ?? '', '.config'), 'wildware-feed', 'token'), 'utf8');
+			return readFileSync(path ?? join(env.XDG_CONFIG_HOME?.trim() || join(env.HOME ?? '', '.config'), 'wildware-feed', 'token'), 'utf8');
 		} catch {
 			return null;
 		}
-	}
+	},
+	tokenFile?: string
 ): { url: string; token: string } | { problem: string } {
 	const base = (url?.trim() || env.AGENT_DASHBOARD_URL?.trim() || '').replace(/\/+$/, '').replace(/\/mcp$/, '');
 	if (!base) return { problem: 'no dashboard address. Pass --url https://your-dashboard or set AGENT_DASHBOARD_URL.' };
 	if (!safeTransport(base)) return { problem: 'the dashboard address must be https (or a private network).' };
+	// A named token file is the only source: a service must never fall back to another agent's token.
+	if (tokenFile) {
+		const token = readTokenFile(tokenFile)?.trim();
+		return token ? { url: base, token } : { problem: `cannot read a token from ${tokenFile}.` };
+	}
 	const token = env.AGENT_DASHBOARD_TOKEN?.trim() || readTokenFile()?.trim();
 	if (!token) return { problem: 'no token. Set AGENT_DASHBOARD_TOKEN or pair first (see the Codex guide).' };
 	return { url: base, token };
@@ -326,7 +332,8 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			from: { type: 'string' },
 			note: { type: 'string' },
 			thread: { type: 'string' },
-			remote: { type: 'string' }
+			remote: { type: 'string' },
+			'token-file': { type: 'string' }
 		}
 	});
 	const [command, sub] = positionals;
@@ -336,7 +343,7 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 		const remote = values.remote?.trim() || undefined;
 		if (!thread || (sub && sub !== 'install')) {
 			process.stderr.write(
-				'Usage: feed.mjs codex [install] --thread <codex session name> [--url <dashboard>] [--remote unix://PATH|ws://host:port]\n'
+				'Usage: feed.mjs codex [install] --thread <codex session name> [--url <dashboard>] [--token-file <file>] [--remote unix://PATH|ws://host:port] [--force]\n'
 			);
 			return 2;
 		}
@@ -344,32 +351,37 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			process.stderr.write('agent-dashboard doorbell: --remote takes unix://, unix://PATH or ws://host:port\n');
 			return 2;
 		}
-		const found = doorbellConnection(env, values.url);
+		const found = doorbellConnection(env, values.url, undefined, values['token-file']?.trim() || undefined);
 		if ('problem' in found) {
 			process.stderr.write(`agent-dashboard doorbell: ${found.problem}\n`);
 			return 2;
 		}
 		if (sub === 'install') {
 			const home = env.HOME ?? homedir();
-			const done = installDoorbell(
-				{
-					thread,
-					url: found.url,
-					remote,
-					node: process.execPath,
-					script: resolve(script ?? process.argv[1]),
-					path: env.PATH,
-					codexHome: env.CODEX_HOME?.trim() || undefined
-				},
-				{
-					platform: process.platform,
-					home,
-					configHome: env.XDG_CONFIG_HOME?.trim() || join(home, '.config'),
-					envToken: env.AGENT_DASHBOARD_TOKEN
-				}
+			const configHome = env.XDG_CONFIG_HOME?.trim() || undefined;
+			let done;
+			try {
+				done = installDoorbell(
+					{
+						thread,
+						url: found.url,
+						remote,
+						node: process.execPath,
+						script: resolve(script ?? process.argv[1]),
+						path: env.PATH,
+						codexHome: env.CODEX_HOME?.trim() || undefined,
+						configHome
+					},
+					{ platform: process.platform, home, configHome: configHome ?? join(home, '.config'), token: found.token, force: values.force === true }
+				);
+			} catch (error) {
+				process.stderr.write(`agent-dashboard doorbell: ${error instanceof Error ? error.message : String(error)}\n`);
+				return 2;
+			}
+			process.stdout.write(
+				`Wrote ${done.file}\nSaved this doorbell's token to ${done.tokenFile} (only you can read it).\n` +
+					`Start it with:\n${done.next.map((line) => `  ${line}`).join('\n')}\n${done.note}\n`
 			);
-			if (done.savedToken) process.stdout.write(`Saved the token to ${done.savedToken} (only you can read it).\n`);
-			process.stdout.write(`Wrote ${done.file}\nStart it with:\n${done.next.map((line) => `  ${line}`).join('\n')}\n`);
 			return 0;
 		}
 		process.stderr.write(`agent-dashboard doorbell: ringing Codex session "${thread}" for ${found.url}\n`);

@@ -6,7 +6,7 @@ const require = __feedRequire(import.meta.url);
 // src/cli.ts
 import { parseArgs } from "node:util";
 import { basename as basename3, dirname as dirname5, join as join7, resolve as resolve3 } from "node:path";
-import { readFileSync as readFileSync5 } from "node:fs";
+import { readFileSync as readFileSync6 } from "node:fs";
 
 // src/store.ts
 import { createHash } from "node:crypto";
@@ -891,11 +891,14 @@ import { join as join3 } from "node:path";
 import { createConnection } from "node:net";
 var CALL_TIMEOUT_MS = 1e4;
 var RpcError = class extends Error {
-  constructor(message, code) {
+  constructor(message, code, unanswered2 = false) {
     super(message);
     this.code = code;
+    this.unanswered = unanswered2;
+    this.name = "RpcError";
   }
   code;
+  unanswered;
 };
 function daemonSocketPath(env = process.env) {
   const home2 = env.CODEX_HOME?.trim() || join3(homedir(), ".codex");
@@ -927,7 +930,8 @@ var Rpc = class {
     return new Promise((resolve4, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new RpcError(`${method} timed out after ${this.timeoutMs}ms`, null));
+        reject(new RpcError(`${method} timed out after ${this.timeoutMs}ms`, null, true));
+        this.close();
       }, this.timeoutMs);
       this.pending.set(id, { resolve: resolve4, reject, timer });
       this.write(JSON.stringify({ id, method, params }));
@@ -936,7 +940,13 @@ var Rpc = class {
   notify(method, params) {
     if (!this.closed) this.write(JSON.stringify(params === void 0 ? { method } : { method, params }));
   }
-  /** One message in. Replies settle their call; notifications and server requests are ignored. */
+  /**
+   * One message in. Replies settle their call; notifications and server requests are ignored.
+   *
+   * Ignoring requests is safe: `turn/start` does not subscribe this connection to the session,
+   * so approval requests go to the Codex window attached to it (checked on Codex 0.177). Answering
+   * one here with an error could read as "declined", so none is answered.
+   */
   receive(text) {
     let message;
     try {
@@ -960,7 +970,7 @@ var Rpc = class {
     this.closed = true;
     for (const [, waiting] of this.pending) {
       clearTimeout(waiting.timer);
-      waiting.reject(new RpcError(reason, null));
+      waiting.reject(new RpcError(reason, null, true));
     }
     this.pending.clear();
   }
@@ -1160,6 +1170,9 @@ function queueArgs(thread, content, count = 1) {
 function textInput(text) {
   return [{ type: "text", text, text_elements: [] }];
 }
+function unanswered(error) {
+  return error instanceof RpcError && error.unanswered;
+}
 function describe(error) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -1201,6 +1214,8 @@ var Doorbell = class {
   lastCli = Number.NEGATIVE_INFINITY;
   said = "";
   stopped = false;
+  /** Shutting down: send what is waiting once, and schedule nothing more. */
+  finishing = false;
   /** How many events each of our queue entries stands for, by entry id. */
   queued = /* @__PURE__ */ new Map();
   idle = [];
@@ -1225,6 +1240,7 @@ var Doorbell = class {
   }
   /** Send what is still waiting, once, then stop. For shutdown. */
   async finish() {
+    this.finishing = true;
     this.cancelTimer?.();
     this.cancelTimer = null;
     while (this.busy) await new Promise((resolve4) => this.idle.push(resolve4));
@@ -1246,7 +1262,7 @@ var Doorbell = class {
     for (const resolve4 of waiting) resolve4();
   }
   schedule(ms) {
-    if (this.busy || this.cancelTimer || this.stopped) return;
+    if (this.busy || this.cancelTimer || this.stopped || this.finishing) return;
     this.cancelTimer = this.setTimer(() => {
       this.cancelTimer = null;
       void this.flush();
@@ -1292,12 +1308,18 @@ var Doorbell = class {
   async daemonConnection() {
     if (this.daemon && !this.daemon.closed) return this.daemon;
     this.daemon = null;
+    let opened;
     try {
-      this.daemon = await this.deps.connectDaemon();
-      return this.daemon;
+      opened = await this.deps.connectDaemon();
     } catch {
       return null;
     }
+    if (this.stopped) {
+      opened.close();
+      return null;
+    }
+    this.daemon = opened;
+    return opened;
   }
   async deliver(count, latest) {
     const text = nudgeText(count, latest);
@@ -1306,6 +1328,7 @@ var Doorbell = class {
       try {
         return await this.throughDaemon(daemon, count, latest, text);
       } catch (error) {
+        if (unanswered(error)) daemon.close();
         if (daemon.closed) this.daemon = null;
         this.deps.log(`the Codex app-server failed (${describe(error)}); trying the queue`);
       }
@@ -1355,6 +1378,7 @@ var Doorbell = class {
         this.say("connected to the Codex app-server: messages go straight into the session, mid-turn too");
         return { route: status2 === "active" ? "steered" : "started" };
       } catch (error) {
+        if (unanswered(error)) return this.unconfirmed(daemon, error);
         if (daemon.closed) throw error;
         this.deps.log(`could not start or join a turn (${describe(error)}); queueing instead`);
       }
@@ -1365,19 +1389,35 @@ var Doorbell = class {
     }
     return this.queue(daemon, id, count, latest);
   }
+  /**
+   * A nudge went out but no answer came back. Codex may well have it, so it is not sent again
+   * another way (that could make two). The connection is dropped so the next one is fresh.
+   */
+  unconfirmed(server, error) {
+    server.close();
+    if (this.daemon === server) this.daemon = null;
+    this.deps.log(`no answer from the Codex app-server (${describe(error)}); the nudge may have arrived, so it is not resent. The next event rings again.`);
+    return { route: "unconfirmed" };
+  }
   /** Put a nudge on Codex's queue, or rewrite the one of ours already there. */
   async queue(server, id, count, latest) {
     const list = await server.call("thread/queue/list", { threadId: id, limit: 100 });
-    const mine = (list?.data ?? []).find(
-      (entry) => entry.clientUserMessageId?.startsWith(NUDGE_ID_PREFIX)
-    );
+    const entries = list?.data ?? [];
+    const present = new Set(entries.map((entry) => entry.id));
+    for (const known of this.queued.keys()) if (!present.has(known)) this.queued.delete(known);
+    const mine = entries.find((entry) => entry.clientUserMessageId?.startsWith(NUDGE_ID_PREFIX));
     if (mine) {
       const total = (this.queued.get(mine.id) ?? countIn(mine)) + count;
-      await server.call("thread/queue/update", {
-        threadId: id,
-        queuedSubmissionId: mine.id,
-        input: textInput(nudgeText(total, latest))
-      });
+      try {
+        await server.call("thread/queue/update", {
+          threadId: id,
+          queuedSubmissionId: mine.id,
+          input: textInput(nudgeText(total, latest))
+        });
+      } catch (error) {
+        if (unanswered(error)) return this.unconfirmed(server, error);
+        throw error;
+      }
       this.queued.set(mine.id, total);
       return { route: "merged" };
     }
@@ -1391,6 +1431,7 @@ var Doorbell = class {
       if (entry) this.queued.set(entry, count);
       return { route: "queued" };
     } catch (error) {
+      if (unanswered(error)) return this.unconfirmed(server, error);
       if (QUEUE_FULL.test(describe(error))) {
         this.deps.log("Codex's queue is full; it already has messages waiting, so this one is covered by them");
         return { route: "queue-full" };
@@ -1453,50 +1494,73 @@ async function runDoorbell(options) {
 }
 
 // src/codex-install.ts
-import { chmodSync as chmodSync2, existsSync, mkdirSync as mkdirSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { chmodSync as chmodSync2, existsSync, mkdirSync as mkdirSync3, readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname2, join as join4 } from "node:path";
 function serviceName(thread) {
   const slug = thread.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   return `wildware-feed-doorbell${slug ? `-${slug}` : ""}`;
 }
+var CONTROL = /[\u0000-\u001f\u007f]/;
+function checkValues(service) {
+  const fields = [
+    ["--thread", service.thread],
+    ["--url", service.url],
+    ["--remote", service.remote],
+    ["the Node path", service.node],
+    ["the script path", service.script],
+    ["the token file path", service.tokenFile],
+    ["PATH", service.path],
+    ["CODEX_HOME", service.codexHome],
+    ["XDG_CONFIG_HOME", service.configHome]
+  ];
+  for (const [name, value] of fields) {
+    if (value !== void 0 && CONTROL.test(value)) throw new Error(`${name} contains a control character (such as a newline)`);
+  }
+}
 function args(service) {
-  const list = [service.node, service.script, "codex", "--thread", service.thread, "--url", service.url];
+  const list = [service.node, service.script, "codex", "--thread", service.thread, "--url", service.url, "--token-file", service.tokenFile];
   if (service.remote) list.push("--remote", service.remote);
   return list;
+}
+function environment(service) {
+  const env = [];
+  if (service.path) env.push(["PATH", service.path]);
+  if (service.codexHome) env.push(["CODEX_HOME", service.codexHome]);
+  if (service.configHome) env.push(["XDG_CONFIG_HOME", service.configHome]);
+  return env;
 }
 function systemdQuote(value) {
   const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "$$$$").replace(/%/g, "%%");
   return `"${escaped}"`;
 }
-function systemdEnv(name, value) {
-  return `Environment=${systemdQuote(`${name}=${value}`)}`;
-}
 function systemdUnit(service) {
-  const lines = [
+  checkValues(service);
+  return [
     "[Unit]",
-    `Description=Wildware Feed doorbell for the Codex session ${service.thread.replace(/[\r\n%]/g, " ")}`,
+    `Description=Wildware Feed doorbell for the Codex session ${service.thread.replace(/%/g, "%%")}`,
     "After=network-online.target",
     "Wants=network-online.target",
     "",
     "[Service]",
     `ExecStart=${args(service).map(systemdQuote).join(" ")}`,
     "Restart=always",
-    "RestartSec=5"
-  ];
-  if (service.path) lines.push(systemdEnv("PATH", service.path));
-  if (service.codexHome) lines.push(systemdEnv("CODEX_HOME", service.codexHome));
-  lines.push("", "[Install]", "WantedBy=default.target", "");
-  return lines.join("\n");
+    "RestartSec=5",
+    // Exit 2 is a usage or setup problem (no token, bad flag): restarting cannot fix it.
+    "RestartPreventExitStatus=2",
+    ...environment(service).map(([name, value]) => `Environment=${systemdQuote(`${name}=${value}`)}`),
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    ""
+  ].join("\n");
 }
 function xml(value) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 function launchdPlist(service, logFile) {
-  const env = [];
-  if (service.path) env.push(`		<key>PATH</key>
-		<string>${xml(service.path)}</string>`);
-  if (service.codexHome) env.push(`		<key>CODEX_HOME</key>
-		<string>${xml(service.codexHome)}</string>`);
+  checkValues(service);
+  const env = environment(service).map(([name, value]) => `		<key>${name}</key>
+		<string>${xml(value)}</string>`);
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -1512,7 +1576,10 @@ function launchdPlist(service, logFile) {
     "	<key>RunAtLoad</key>",
     "	<true/>",
     "	<key>KeepAlive</key>",
-    "	<true/>",
+    "	<dict>",
+    "		<key>SuccessfulExit</key>",
+    "		<false/>",
+    "	</dict>",
     "	<key>StandardErrorPath</key>",
     `	<string>${xml(logFile)}</string>`,
     "</dict>",
@@ -1520,40 +1587,44 @@ function launchdPlist(service, logFile) {
     ""
   ].join("\n");
 }
-function installDoorbell(service, options) {
-  let savedToken = null;
-  const tokenFile = join4(options.configHome, "wildware-feed", "token");
-  if (options.envToken?.trim() && !existsSync(tokenFile)) {
-    mkdirSync3(dirname2(tokenFile), { recursive: true, mode: 448 });
-    writeFileSync3(tokenFile, `${options.envToken.trim()}
-`, { mode: 384 });
-    chmodSync2(tokenFile, 384);
-    savedToken = tokenFile;
+function tokenFileFor(configHome, thread) {
+  return join4(configHome, "wildware-feed", `${serviceName(thread)}.token`);
+}
+function writeOnce(file, content, force) {
+  if (!force && existsSync(file) && readFileSync3(file, "utf8") !== content) {
+    throw new Error(`${file} already exists with different settings (another session may map to the same name). Pass --force to replace it.`);
   }
+  mkdirSync3(dirname2(file), { recursive: true });
+  writeFileSync3(file, content);
+}
+function installDoorbell(service, options) {
+  const tokenFile = tokenFileFor(options.configHome, service.thread);
+  const full = { ...service, tokenFile };
   const name = serviceName(service.thread);
-  if (options.platform === "darwin") {
-    const file2 = join4(options.home, "Library", "LaunchAgents", `dev.wildware.${name}.plist`);
-    const log = join4(options.home, "Library", "Logs", `${name}.log`);
-    mkdirSync3(dirname2(file2), { recursive: true });
-    writeFileSync3(file2, launchdPlist(service, log));
+  const mac = options.platform === "darwin";
+  const log = join4(options.home, "Library", "Logs", `${name}.log`);
+  const file = mac ? join4(options.configHome, "wildware-feed", `dev.wildware.${name}.plist`) : join4(options.configHome, "systemd", "user", `${name}.service`);
+  const content = mac ? launchdPlist(full, log) : systemdUnit(full);
+  const token = options.token.trim();
+  if (!token || CONTROL.test(token)) throw new Error("the token is empty or contains a control character");
+  writeOnce(file, content, options.force ?? false);
+  mkdirSync3(dirname2(tokenFile), { recursive: true, mode: 448 });
+  writeFileSync3(tokenFile, `${token}
+`, { mode: 384 });
+  chmodSync2(tokenFile, 384);
+  if (mac) {
     return {
-      file: file2,
-      savedToken,
-      next: [`launchctl bootout gui/$(id -u) "${file2}" 2>/dev/null; launchctl bootstrap gui/$(id -u) "${file2}"`, `tail -f "${log}"`]
+      file,
+      tokenFile,
+      next: [`launchctl bootout gui/$(id -u) "${file}" 2>/dev/null; launchctl bootstrap gui/$(id -u) "${file}"`, `tail -f "${log}"`],
+      note: "Nothing starts it at login; that is up to you (copying the file into ~/Library/LaunchAgents would)."
     };
   }
-  const file = join4(options.configHome, "systemd", "user", `${name}.service`);
-  mkdirSync3(dirname2(file), { recursive: true });
-  writeFileSync3(file, systemdUnit(service));
   return {
     file,
-    savedToken,
-    next: [
-      "systemctl --user daemon-reload",
-      `systemctl --user enable ${name}`,
-      `systemctl --user restart ${name}`,
-      `journalctl --user -u ${name} -f`
-    ]
+    tokenFile,
+    next: ["systemctl --user daemon-reload", `systemctl --user start ${name}`, `journalctl --user -u ${name} -f`],
+    note: "Nothing starts it at boot; that is up to you. If it was already running, restart it instead of start."
   };
 }
 
@@ -1561,7 +1632,7 @@ function installDoorbell(service, options) {
 import { homedir as homedir3 } from "node:os";
 
 // src/secret.ts
-import { closeSync, constants, existsSync as existsSync2, fstatSync, lstatSync, openSync, readFileSync as readFileSync3, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { closeSync, constants, existsSync as existsSync2, fstatSync, lstatSync, openSync, readFileSync as readFileSync4, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { basename, dirname as dirname3, join as join5, resolve as resolve2 } from "node:path";
@@ -1664,7 +1735,7 @@ function readEnvFile(path) {
   }
   try {
     if (!fstatSync(fd).isFile()) throw new SecretError(`${path} is not a regular file`);
-    return readFileSync3(fd, "utf8");
+    return readFileSync4(fd, "utf8");
   } finally {
     closeSync(fd);
   }
@@ -1719,7 +1790,7 @@ async function getSecret(options, io = {}) {
   return `saved ${options.name} as ${variable} in ${envFile} (${bytes.length} bytes)`;
 }
 async function putSecret(options, io = {}) {
-  const bytes = readFileSync3(options.from);
+  const bytes = readFileSync4(options.from);
   if (bytes.length === 0) throw new SecretError(`${options.from} is empty`);
   const args2 = { name: options.name };
   if (options.note) args2.note = options.note;
@@ -1763,7 +1834,7 @@ function watch(opened, current, same, everyMs, parent) {
 }
 
 // src/prompts.ts
-import { closeSync as closeSync2, existsSync as existsSync3, mkdirSync as mkdirSync4, openSync as openSync2, readdirSync, readSync, readFileSync as readFileSync4, rmSync as rmSync3, statSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { closeSync as closeSync2, existsSync as existsSync3, mkdirSync as mkdirSync4, openSync as openSync2, readdirSync, readSync, readFileSync as readFileSync5, rmSync as rmSync3, statSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { basename as basename2, dirname as dirname4, join as join6 } from "node:path";
 
@@ -2252,7 +2323,7 @@ function statePath(data, sessionId) {
 }
 function readState(path) {
   try {
-    const s = JSON.parse(readFileSync4(path, "utf8"));
+    const s = JSON.parse(readFileSync5(path, "utf8"));
     return { offsets: s.offsets ?? {}, seen: Array.isArray(s.seen) ? s.seen : [], card: s.card ?? null, channel: s.channel };
   } catch {
     return { offsets: {}, seen: [], card: null };
@@ -2356,7 +2427,7 @@ function settingsFrom(env) {
 }
 function readSettings(store) {
   try {
-    const parsed = JSON.parse(readFileSync5(store.connectionPath, "utf8"));
+    const parsed = JSON.parse(readFileSync6(store.connectionPath, "utf8"));
     return {
       url: typeof parsed.url === "string" ? parsed.url : null,
       monitor: parsed.monitor === "off" ? "off" : "auto"
@@ -2462,16 +2533,20 @@ function status(store, env) {
   );
   return lines.join("\n");
 }
-function doorbellConnection(env, url, readTokenFile = () => {
+function doorbellConnection(env, url, readTokenFile = (path) => {
   try {
-    return readFileSync5(join7(env.XDG_CONFIG_HOME?.trim() || join7(env.HOME ?? "", ".config"), "wildware-feed", "token"), "utf8");
+    return readFileSync6(path ?? join7(env.XDG_CONFIG_HOME?.trim() || join7(env.HOME ?? "", ".config"), "wildware-feed", "token"), "utf8");
   } catch {
     return null;
   }
-}) {
+}, tokenFile) {
   const base = (url?.trim() || env.AGENT_DASHBOARD_URL?.trim() || "").replace(/\/+$/, "").replace(/\/mcp$/, "");
   if (!base) return { problem: "no dashboard address. Pass --url https://your-dashboard or set AGENT_DASHBOARD_URL." };
   if (!safeTransport(base)) return { problem: "the dashboard address must be https (or a private network)." };
+  if (tokenFile) {
+    const token2 = readTokenFile(tokenFile)?.trim();
+    return token2 ? { url: base, token: token2 } : { problem: `cannot read a token from ${tokenFile}.` };
+  }
   const token = env.AGENT_DASHBOARD_TOKEN?.trim() || readTokenFile()?.trim();
   if (!token) return { problem: "no token. Set AGENT_DASHBOARD_TOKEN or pair first (see the Codex guide)." };
   return { url: base, token };
@@ -2556,7 +2631,8 @@ async function run(argv, env = process.env, script = process.argv[1]) {
       from: { type: "string" },
       note: { type: "string" },
       thread: { type: "string" },
-      remote: { type: "string" }
+      remote: { type: "string" },
+      "token-file": { type: "string" }
     }
   });
   const [command, sub] = positionals;
@@ -2565,7 +2641,7 @@ async function run(argv, env = process.env, script = process.argv[1]) {
     const remote = values.remote?.trim() || void 0;
     if (!thread || sub && sub !== "install") {
       process.stderr.write(
-        "Usage: feed.mjs codex [install] --thread <codex session name> [--url <dashboard>] [--remote unix://PATH|ws://host:port]\n"
+        "Usage: feed.mjs codex [install] --thread <codex session name> [--url <dashboard>] [--token-file <file>] [--remote unix://PATH|ws://host:port] [--force]\n"
       );
       return 2;
     }
@@ -2573,7 +2649,7 @@ async function run(argv, env = process.env, script = process.argv[1]) {
       process.stderr.write("agent-dashboard doorbell: --remote takes unix://, unix://PATH or ws://host:port\n");
       return 2;
     }
-    const found = doorbellConnection(env, values.url);
+    const found = doorbellConnection(env, values.url, void 0, values["token-file"]?.trim() || void 0);
     if ("problem" in found) {
       process.stderr.write(`agent-dashboard doorbell: ${found.problem}
 `);
@@ -2581,29 +2657,35 @@ async function run(argv, env = process.env, script = process.argv[1]) {
     }
     if (sub === "install") {
       const home2 = env.HOME ?? homedir3();
-      const done = installDoorbell(
-        {
-          thread,
-          url: found.url,
-          remote,
-          node: process.execPath,
-          script: resolve3(script ?? process.argv[1]),
-          path: env.PATH,
-          codexHome: env.CODEX_HOME?.trim() || void 0
-        },
-        {
-          platform: process.platform,
-          home: home2,
-          configHome: env.XDG_CONFIG_HOME?.trim() || join7(home2, ".config"),
-          envToken: env.AGENT_DASHBOARD_TOKEN
-        }
-      );
-      if (done.savedToken) process.stdout.write(`Saved the token to ${done.savedToken} (only you can read it).
+      const configHome = env.XDG_CONFIG_HOME?.trim() || void 0;
+      let done;
+      try {
+        done = installDoorbell(
+          {
+            thread,
+            url: found.url,
+            remote,
+            node: process.execPath,
+            script: resolve3(script ?? process.argv[1]),
+            path: env.PATH,
+            codexHome: env.CODEX_HOME?.trim() || void 0,
+            configHome
+          },
+          { platform: process.platform, home: home2, configHome: configHome ?? join7(home2, ".config"), token: found.token, force: values.force === true }
+        );
+      } catch (error) {
+        process.stderr.write(`agent-dashboard doorbell: ${error instanceof Error ? error.message : String(error)}
 `);
-      process.stdout.write(`Wrote ${done.file}
+        return 2;
+      }
+      process.stdout.write(
+        `Wrote ${done.file}
+Saved this doorbell's token to ${done.tokenFile} (only you can read it).
 Start it with:
 ${done.next.map((line) => `  ${line}`).join("\n")}
-`);
+${done.note}
+`
+      );
       return 0;
     }
     process.stderr.write(`agent-dashboard doorbell: ringing Codex session "${thread}" for ${found.url}

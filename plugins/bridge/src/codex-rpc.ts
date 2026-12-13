@@ -27,9 +27,15 @@ export const CALL_TIMEOUT_MS = 10_000;
 export class RpcError extends Error {
 	constructor(
 		message: string,
-		readonly code: number | null
+		readonly code: number | null,
+		/**
+		 * The request went out but no answer came (a timeout, or the line dropped). The server may
+		 * or may not have acted on it, so a caller must not simply send it again elsewhere.
+		 */
+		readonly unanswered = false
 	) {
 		super(message);
+		this.name = 'RpcError';
 	}
 }
 
@@ -81,7 +87,9 @@ class Rpc implements AppServer {
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {
 				this.pending.delete(id);
-				reject(new RpcError(`${method} timed out after ${this.timeoutMs}ms`, null));
+				reject(new RpcError(`${method} timed out after ${this.timeoutMs}ms`, null, true));
+				// A server that stops answering is not trusted again: the caller reconnects.
+				this.close();
 			}, this.timeoutMs);
 			this.pending.set(id, { resolve, reject, timer });
 			this.write(JSON.stringify({ id, method, params }));
@@ -92,7 +100,13 @@ class Rpc implements AppServer {
 		if (!this.closed) this.write(JSON.stringify(params === undefined ? { method } : { method, params }));
 	}
 
-	/** One message in. Replies settle their call; notifications and server requests are ignored. */
+	/**
+	 * One message in. Replies settle their call; notifications and server requests are ignored.
+	 *
+	 * Ignoring requests is safe: `turn/start` does not subscribe this connection to the session,
+	 * so approval requests go to the Codex window attached to it (checked on Codex 0.177). Answering
+	 * one here with an error could read as "declined", so none is answered.
+	 */
 	receive(text: string) {
 		let message: any;
 		try {
@@ -117,7 +131,7 @@ class Rpc implements AppServer {
 		this.closed = true;
 		for (const [, waiting] of this.pending) {
 			clearTimeout(waiting.timer);
-			waiting.reject(new RpcError(reason, null));
+			waiting.reject(new RpcError(reason, null, true));
 		}
 		this.pending.clear();
 	}

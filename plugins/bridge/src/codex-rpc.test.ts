@@ -92,6 +92,7 @@ describe('connectSocket', () => {
 					if (message.id === undefined) continue;
 					socket.write(serverFrame(0x1, Buffer.from(JSON.stringify({ method: 'some/notification', params: {} }))));
 					const result = answer(message.method, message.params);
+					if (result instanceof Promise) continue; // never answers
 					const reply = Buffer.from(
 						JSON.stringify(result instanceof Error ? { id: message.id, error: { code: -32600, message: result.message } } : { id: message.id, result })
 					);
@@ -126,6 +127,17 @@ describe('connectSocket', () => {
 
 		expect(error).toBeInstanceOf(RpcError);
 		expect(error.code).toBe(-32600);
+	});
+
+	it('closes the connection when a call gets no answer', async () => {
+		const { path } = await fakeAppServer((method) => (method === 'initialize' ? {} : new Promise(() => {})));
+
+		const app = await connectSocket({ kind: 'unix', path }, { timeoutMs: 300 });
+		const error = await app.call('turn/start', {}).catch((e) => e);
+
+		expect(error).toBeInstanceOf(RpcError);
+		expect(error.unanswered).toBe(true);
+		expect(app.closed).toBe(true);
 	});
 
 	it('notices when the server goes away', async () => {

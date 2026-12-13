@@ -92,6 +92,11 @@ function textInput(text: string) {
 	return [{ type: 'text', text, text_elements: [] }];
 }
 
+/** The request went out and no answer came: it may have been acted on. */
+function unanswered(error: unknown): boolean {
+	return error instanceof RpcError && error.unanswered;
+}
+
 function describe(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -118,7 +123,7 @@ export async function resolveThread(server: AppServer, thread: string): Promise<
 }
 
 /** What happened to one nudge, for the log and the tests. */
-export type Route = 'started' | 'steered' | 'queued' | 'merged' | 'queue-full' | 'cli';
+export type Route = 'started' | 'steered' | 'queued' | 'merged' | 'queue-full' | 'cli' | 'unconfirmed';
 type Outcome = { route: Route } | { retryInMs: number };
 
 export type DoorbellDeps = {
@@ -152,6 +157,8 @@ export class Doorbell {
 	private lastCli = Number.NEGATIVE_INFINITY;
 	private said = '';
 	private stopped = false;
+	/** Shutting down: send what is waiting once, and schedule nothing more. */
+	private finishing = false;
 	/** How many events each of our queue entries stands for, by entry id. */
 	private readonly queued = new Map<string, number>();
 	private idle: (() => void)[] = [];
@@ -193,6 +200,7 @@ export class Doorbell {
 
 	/** Send what is still waiting, once, then stop. For shutdown. */
 	async finish(): Promise<void> {
+		this.finishing = true;
 		this.cancelTimer?.();
 		this.cancelTimer = null;
 		while (this.busy) await new Promise<void>((resolve) => this.idle.push(resolve));
@@ -217,7 +225,7 @@ export class Doorbell {
 	}
 
 	private schedule(ms: number) {
-		if (this.busy || this.cancelTimer || this.stopped) return;
+		if (this.busy || this.cancelTimer || this.stopped || this.finishing) return;
 		this.cancelTimer = this.setTimer(() => {
 			this.cancelTimer = null;
 			void this.flush();
@@ -269,12 +277,18 @@ export class Doorbell {
 	private async daemonConnection(): Promise<AppServer | null> {
 		if (this.daemon && !this.daemon.closed) return this.daemon;
 		this.daemon = null;
+		let opened: AppServer;
 		try {
-			this.daemon = await this.deps.connectDaemon();
-			return this.daemon;
+			opened = await this.deps.connectDaemon();
 		} catch {
 			return null;
 		}
+		if (this.stopped) {
+			opened.close();
+			return null;
+		}
+		this.daemon = opened;
+		return opened;
 	}
 
 	private async deliver(count: number, latest: string): Promise<Outcome> {
@@ -284,6 +298,8 @@ export class Doorbell {
 			try {
 				return await this.throughDaemon(daemon, count, latest, text);
 			} catch (error) {
+				// A server that did not answer is dropped; the next delivery reconnects.
+				if (unanswered(error)) daemon.close();
 				if (daemon.closed) this.daemon = null;
 				this.deps.log(`the Codex app-server failed (${describe(error)}); trying the queue`);
 			}
@@ -338,6 +354,7 @@ export class Doorbell {
 				this.say('connected to the Codex app-server: messages go straight into the session, mid-turn too');
 				return { route: status === 'active' ? 'steered' : 'started' };
 			} catch (error) {
+				if (unanswered(error)) return this.unconfirmed(daemon, error);
 				if (daemon.closed) throw error;
 				this.deps.log(`could not start or join a turn (${describe(error)}); queueing instead`);
 			}
@@ -350,19 +367,37 @@ export class Doorbell {
 		return this.queue(daemon, id, count, latest);
 	}
 
+	/**
+	 * A nudge went out but no answer came back. Codex may well have it, so it is not sent again
+	 * another way (that could make two). The connection is dropped so the next one is fresh.
+	 */
+	private unconfirmed(server: AppServer, error: unknown): Outcome {
+		server.close();
+		if (this.daemon === server) this.daemon = null;
+		this.deps.log(`no answer from the Codex app-server (${describe(error)}); the nudge may have arrived, so it is not resent. The next event rings again.`);
+		return { route: 'unconfirmed' };
+	}
+
 	/** Put a nudge on Codex's queue, or rewrite the one of ours already there. */
 	private async queue(server: AppServer, id: string, count: number, latest: string): Promise<Outcome> {
 		const list = await server.call('thread/queue/list', { threadId: id, limit: 100 });
-		const mine = (list?.data ?? []).find((entry: { clientUserMessageId?: string }) =>
-			entry.clientUserMessageId?.startsWith(NUDGE_ID_PREFIX)
-		);
+		const entries: { id: string; clientUserMessageId?: string }[] = list?.data ?? [];
+		// Entries Codex has run or dropped are forgotten.
+		const present = new Set(entries.map((entry) => entry.id));
+		for (const known of this.queued.keys()) if (!present.has(known)) this.queued.delete(known);
+		const mine = entries.find((entry) => entry.clientUserMessageId?.startsWith(NUDGE_ID_PREFIX));
 		if (mine) {
 			const total = (this.queued.get(mine.id) ?? countIn(mine)) + count;
-			await server.call('thread/queue/update', {
-				threadId: id,
-				queuedSubmissionId: mine.id,
-				input: textInput(nudgeText(total, latest))
-			});
+			try {
+				await server.call('thread/queue/update', {
+					threadId: id,
+					queuedSubmissionId: mine.id,
+					input: textInput(nudgeText(total, latest))
+				});
+			} catch (error) {
+				if (unanswered(error)) return this.unconfirmed(server, error);
+				throw error;
+			}
 			this.queued.set(mine.id, total);
 			return { route: 'merged' };
 		}
@@ -376,6 +411,7 @@ export class Doorbell {
 			if (entry) this.queued.set(entry, count);
 			return { route: 'queued' };
 		} catch (error) {
+			if (unanswered(error)) return this.unconfirmed(server, error);
 			if (QUEUE_FULL.test(describe(error))) {
 				this.deps.log('Codex\'s queue is full; it already has messages waiting, so this one is covered by them');
 				return { route: 'queue-full' };

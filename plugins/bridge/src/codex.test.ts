@@ -181,6 +181,125 @@ describe('live: the session is open in the shared app-server', () => {
 	});
 });
 
+describe('no answer from the app-server', () => {
+	const timeout = (method: string) => () => {
+		throw new RpcError(`${method} timed out after 10000ms`, null, true);
+	};
+
+	it('takes a turn/start with no answer as maybe delivered: no second nudge, fresh connection next time', async () => {
+		const first = server('active', { 'turn/start': timeout('turn/start') });
+		const second = server('idle');
+		const connect = vi.fn<() => Promise<AppServer>>().mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+		const local = server('notLoaded');
+		const { doorbell, routes, timers } = bell({ connectDaemon: connect, connectLocal: async () => local });
+
+		doorbell.ring('one');
+		await doorbell.flush();
+
+		expect(routes).toEqual([['unconfirmed', 1]]);
+		expect(first.closed).toBe(true);
+		expect(first.sent('thread/queue/add')).toHaveLength(0);
+		expect(local.calls).toHaveLength(0);
+		expect(timers.live()).toHaveLength(0);
+
+		doorbell.ring('two');
+		await doorbell.flush();
+		expect(connect).toHaveBeenCalledTimes(2);
+		expect(routes.at(-1)).toEqual(['started', 1]);
+	});
+
+	it('drops the connection after a read times out and reconnects next time', async () => {
+		const first = server('idle', { 'thread/read': timeout('thread/read') });
+		const second = server('idle');
+		const connect = vi.fn<() => Promise<AppServer>>().mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+		const { doorbell } = bell({ connectDaemon: connect, connectLocal: async () => server('notLoaded') });
+
+		doorbell.ring('one');
+		await doorbell.flush();
+		expect(first.closed).toBe(true);
+
+		doorbell.ring('two');
+		await doorbell.flush();
+		expect(connect).toHaveBeenCalledTimes(2);
+		expect(second.sent('turn/start')).toHaveLength(1);
+	});
+
+	it('does not add a second queue entry when queue/add got no answer', async () => {
+		const daemon = server('notLoaded', { 'thread/queue/add': timeout('thread/queue/add') });
+		const local = server('notLoaded');
+		const { doorbell, routes } = bell({ connectDaemon: async () => daemon, connectLocal: async () => local });
+
+		doorbell.ring('x');
+		await doorbell.flush();
+
+		expect(routes).toEqual([['unconfirmed', 1]]);
+		expect(local.calls).toHaveLength(0);
+	});
+});
+
+describe('shutting down', () => {
+	it('finish() ends even when the last delivery fails and wants a retry', async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		const runCli = vi.fn(async () => {
+			await gate;
+			return { code: 1, stderr: 'boom' };
+		});
+		const { doorbell, timers } = bell({ runCli });
+
+		doorbell.ring('x');
+		const inFlight = doorbell.flush();
+		await vi.waitFor(() => expect(runCli).toHaveBeenCalledTimes(1));
+		const finished = doorbell.finish();
+		release();
+		await inFlight;
+		const result = await Promise.race([finished.then(() => 'done'), new Promise((r) => setTimeout(() => r('hung'), 1_000))]);
+
+		expect(result).toBe('done');
+		expect(timers.live()).toHaveLength(0);
+	});
+
+	it('closes a connection that opens after stop()', async () => {
+		let release!: (server: AppServer) => void;
+		const daemon = server('idle');
+		const { doorbell } = bell({ connectDaemon: () => new Promise<AppServer>((resolve) => (release = resolve)) });
+
+		doorbell.ring('x');
+		const flushing = doorbell.flush();
+		await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+		doorbell.stop();
+		release(daemon);
+		await flushing;
+
+		expect(daemon.closed).toBe(true);
+		expect(daemon.sent('turn/start')).toHaveLength(0);
+	});
+
+	it('forgets queue entries Codex has already run', async () => {
+		let entries: any[] = [];
+		const daemon = server('notLoaded', {
+			'thread/queue/list': () => ({ data: entries }),
+			'thread/queue/add': (p) => {
+				const entry = { id: `q-${entries.length + 1}`, clientUserMessageId: p.clientUserMessageId, input: p.input };
+				entries.push(entry);
+				return { queuedSubmission: entry };
+			}
+		});
+		const { doorbell } = bell({ connectDaemon: async () => daemon });
+		const known = () => (doorbell as unknown as { queued: Map<string, number> }).queued;
+
+		doorbell.ring('one');
+		await doorbell.flush();
+		expect([...known().keys()]).toEqual(['q-1']);
+
+		entries = []; // Codex ran it
+		doorbell.ring('two');
+		await doorbell.flush();
+		expect([...known().keys()]).toEqual(['q-1']); // the new entry, after the old one was forgotten
+		expect(known().get('q-1')).toBe(1);
+	});
+});
+
 describe('coalescing', () => {
 	it('sends one nudge with a count for a burst', async () => {
 		const daemon = server('active');
@@ -477,6 +596,15 @@ describe('finding the connection', () => {
 	it('says what is missing', () => {
 		expect(doorbellConnection({}, undefined, none)).toHaveProperty('problem');
 		expect(doorbellConnection({ AGENT_DASHBOARD_URL: 'https://d.test' }, undefined, none)).toHaveProperty('problem');
+	});
+
+	it('reads only the named token file when one is given', () => {
+		const env = { AGENT_DASHBOARD_URL: 'https://d.test', AGENT_DASHBOARD_TOKEN: 'from-env' };
+		const files: Record<string, string> = { '/t/a.token': 'token-a\n' };
+		const read = (path?: string) => (path ? (files[path] ?? null) : 'default-file');
+
+		expect(doorbellConnection(env, undefined, read, '/t/a.token')).toEqual({ url: 'https://d.test', token: 'token-a' });
+		expect(doorbellConnection(env, undefined, read, '/t/missing.token')).toHaveProperty('problem');
 	});
 
 	it('refuses plain http across the internet', () => {

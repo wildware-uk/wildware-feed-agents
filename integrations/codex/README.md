@@ -103,7 +103,8 @@ AGENT_DASHBOARD_URL=https://dashboard.example.com \
   node feed.mjs codex --thread my-agent
 ```
 
-The token comes from `AGENT_DASHBOARD_TOKEN`, or else `~/.config/wildware-feed/token`. Add
+The token comes from `--token-file <file>` if given, else `AGENT_DASHBOARD_TOKEN`, else
+`~/.config/wildware-feed/token`. Add
 `--remote unix:///path/to.sock` or `--remote ws://127.0.0.1:4500` if your app-server listens
 somewhere other than the default. The doorbell says on stderr which way it is delivering
 (straight in, through the queue, or `codex queue` on an older Codex), and it never stops on an
@@ -116,27 +117,31 @@ AGENT_DASHBOARD_URL=https://dashboard.example.com \
   node feed.mjs codex install --thread my-agent
 ```
 
-On Linux this writes a systemd user service (`Restart=always`); on macOS a launchd agent
-(`KeepAlive`). It prints the commands that start it, for Linux:
+On Linux this writes a systemd user service (`Restart=always`); on macOS a launchd agent that
+restarts after a failure. It only writes files and prints the commands that start them. It never
+sets anything to start at boot or login: that is up to you. For Linux it prints:
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable wildware-feed-doorbell-my-agent
-systemctl --user restart wildware-feed-doorbell-my-agent
+systemctl --user start wildware-feed-doorbell-my-agent
 journalctl --user -u wildware-feed-doorbell-my-agent -f
 ```
 
-and for macOS:
+and for macOS (the plist goes in `~/.config/wildware-feed/`, not `~/Library/LaunchAgents`, so it
+does not start at login unless you copy it there):
 
 ```sh
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.wildware.wildware-feed-doorbell-my-agent.plist
+launchctl bootstrap gui/$(id -u) ~/.config/wildware-feed/dev.wildware.wildware-feed-doorbell-my-agent.plist
 tail -f ~/Library/Logs/wildware-feed-doorbell-my-agent.log
 ```
 
-The service file holds no token. If your token is only in `AGENT_DASHBOARD_TOKEN`, install
-saves it to `~/.config/wildware-feed/token` (readable only by you). It also copies your current
-`PATH` (so the service finds `codex`) and `CODEX_HOME`. Run install again after moving Node or
-the plugin.
+Each doorbell gets its own token file, `~/.config/wildware-feed/<service name>.token` (readable
+only by you), passed with `--token-file`; the service file holds no token. So two Codex agents
+on one machine each ring with their own token. The token is the one the doorbell would use now
+(`--token-file`, `AGENT_DASHBOARD_TOKEN`, or `~/.config/wildware-feed/token`). Run install again
+to change it, or after moving Node or the plugin; restart the service afterwards. Install also
+copies your `PATH` (so the service finds `codex`), `CODEX_HOME` and `XDG_CONFIG_HOME`. It
+refuses to replace a different service file of the same name unless you pass `--force`.
 
 ## Verify
 
