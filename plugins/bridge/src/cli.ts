@@ -4,7 +4,8 @@
  *   headers       the MCP header helper: prints {"Authorization": "Bearer …"}
  *   session-start the SessionStart hook: saves settings, prints the reminder
  *   monitor       the background monitor (one line per event on stdout)
- *   codex         a doorbell for Codex: `codex queue` into a named session per event
+ *   codex         a doorbell for Codex: nudges a named Codex session when dashboard work arrives
+ *   codex install keep that doorbell running (systemd user service, or launchd on macOS)
  *   pair start    ask the owner to let this project join, print the code
  *   pair wait     wait for their decision and save the token
  *   status        say whether this project is paired, and as whom
@@ -28,6 +29,9 @@ import { startPairing, waitForPairing } from './pair';
 import { channelIsLive, CLAIM_EVERY_MS } from './claim';
 import { runMonitor } from './monitor';
 import { runDoorbell } from './codex';
+import { installDoorbell } from './codex-install';
+import { parseEndpoint } from './codex-rpc';
+import { homedir } from 'node:os';
 import { getSecret, putSecret, SecretError } from './secret';
 import { watch } from './follow';
 import { permissionPrompt, promptsOn, reportRefusals, type Dashboard, type HookInput } from './prompts';
@@ -321,15 +325,23 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			as: { type: 'string' },
 			from: { type: 'string' },
 			note: { type: 'string' },
-			thread: { type: 'string' }
+			thread: { type: 'string' },
+			remote: { type: 'string' }
 		}
 	});
 	const [command, sub] = positionals;
 	if (command === 'codex') {
 		/* c8 ignore start -- the process wrapper; what it calls is tested. */
 		const thread = values.thread?.trim();
-		if (!thread) {
-			process.stderr.write('Usage: feed.mjs codex --thread <codex session name> [--url <dashboard>]\n');
+		const remote = values.remote?.trim() || undefined;
+		if (!thread || (sub && sub !== 'install')) {
+			process.stderr.write(
+				'Usage: feed.mjs codex [install] --thread <codex session name> [--url <dashboard>] [--remote unix://PATH|ws://host:port]\n'
+			);
+			return 2;
+		}
+		if (remote && !parseEndpoint(remote, env)) {
+			process.stderr.write('agent-dashboard doorbell: --remote takes unix://, unix://PATH or ws://host:port\n');
 			return 2;
 		}
 		const found = doorbellConnection(env, values.url);
@@ -337,8 +349,31 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			process.stderr.write(`agent-dashboard doorbell: ${found.problem}\n`);
 			return 2;
 		}
+		if (sub === 'install') {
+			const home = env.HOME ?? homedir();
+			const done = installDoorbell(
+				{
+					thread,
+					url: found.url,
+					remote,
+					node: process.execPath,
+					script: resolve(script ?? process.argv[1]),
+					path: env.PATH,
+					codexHome: env.CODEX_HOME?.trim() || undefined
+				},
+				{
+					platform: process.platform,
+					home,
+					configHome: env.XDG_CONFIG_HOME?.trim() || join(home, '.config'),
+					envToken: env.AGENT_DASHBOARD_TOKEN
+				}
+			);
+			if (done.savedToken) process.stdout.write(`Saved the token to ${done.savedToken} (only you can read it).\n`);
+			process.stdout.write(`Wrote ${done.file}\nStart it with:\n${done.next.map((line) => `  ${line}`).join('\n')}\n`);
+			return 0;
+		}
 		process.stderr.write(`agent-dashboard doorbell: ringing Codex session "${thread}" for ${found.url}\n`);
-		await runDoorbell({ baseUrl: found.url, token: found.token, thread });
+		await runDoorbell({ baseUrl: found.url, token: found.token, thread, remote });
 		return 0;
 		/* c8 ignore stop */
 	}
@@ -447,7 +482,7 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			}
 		}
 		default:
-			say('Usage: feed.mjs <headers|session-start|monitor|codex|status|forget|pair start|pair wait|secret get|secret put|prompt|refused> --data <dir> [--project <dir>]');
+			say('Usage: feed.mjs <headers|session-start|monitor|codex|codex install|status|forget|pair start|pair wait|secret get|secret put|prompt|refused> --data <dir> [--project <dir>]');
 			return 2;
 	}
 }

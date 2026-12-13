@@ -5,7 +5,7 @@ const require = __feedRequire(import.meta.url);
 
 // src/cli.ts
 import { parseArgs } from "node:util";
-import { basename as basename3, dirname as dirname4, join as join5, resolve as resolve3 } from "node:path";
+import { basename as basename3, dirname as dirname5, join as join7, resolve as resolve3 } from "node:path";
 import { readFileSync as readFileSync5 } from "node:fs";
 
 // src/store.ts
@@ -881,54 +881,696 @@ async function runMonitor(options) {
 
 // src/codex.ts
 import { execFile } from "node:child_process";
+import { randomUUID as randomUUID2 } from "node:crypto";
+
+// src/codex-rpc.ts
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
+import { join as join3 } from "node:path";
+import { createConnection } from "node:net";
+var CALL_TIMEOUT_MS = 1e4;
+var RpcError = class extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+  code;
+};
+function daemonSocketPath(env = process.env) {
+  const home2 = env.CODEX_HOME?.trim() || join3(homedir(), ".codex");
+  return join3(home2, "app-server-control", "app-server-control.sock");
+}
+function parseEndpoint(address, env = process.env) {
+  const value = address.trim();
+  if (value === "unix://" || value === "unix:") return { kind: "unix", path: daemonSocketPath(env) };
+  if (value.startsWith("unix://")) return { kind: "unix", path: value.slice("unix://".length) };
+  const ws = /^ws:\/\/(\[[^\]]+\]|[^:/]+):(\d+)\/?$/.exec(value);
+  if (ws) return { kind: "tcp", host: ws[1].replace(/^\[|\]$/g, ""), port: Number(ws[2]) };
+  return null;
+}
+var Rpc = class {
+  constructor(write, hangUp, timeoutMs) {
+    this.write = write;
+    this.hangUp = hangUp;
+    this.timeoutMs = timeoutMs;
+  }
+  write;
+  hangUp;
+  timeoutMs;
+  nextId = 1;
+  pending = /* @__PURE__ */ new Map();
+  closed = false;
+  call(method, params) {
+    if (this.closed) return Promise.reject(new RpcError("the app-server connection is closed", null));
+    const id = this.nextId++;
+    return new Promise((resolve4, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new RpcError(`${method} timed out after ${this.timeoutMs}ms`, null));
+      }, this.timeoutMs);
+      this.pending.set(id, { resolve: resolve4, reject, timer });
+      this.write(JSON.stringify({ id, method, params }));
+    });
+  }
+  notify(method, params) {
+    if (!this.closed) this.write(JSON.stringify(params === void 0 ? { method } : { method, params }));
+  }
+  /** One message in. Replies settle their call; notifications and server requests are ignored. */
+  receive(text) {
+    let message;
+    try {
+      message = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (typeof message?.id !== "number" || message.method !== void 0) return;
+    const waiting = this.pending.get(message.id);
+    if (!waiting) return;
+    this.pending.delete(message.id);
+    clearTimeout(waiting.timer);
+    if (message.error) {
+      waiting.reject(new RpcError(String(message.error.message ?? "app-server error"), typeof message.error.code === "number" ? message.error.code : null));
+    } else {
+      waiting.resolve(message.result);
+    }
+  }
+  shut(reason) {
+    if (this.closed) return;
+    this.closed = true;
+    for (const [, waiting] of this.pending) {
+      clearTimeout(waiting.timer);
+      waiting.reject(new RpcError(reason, null));
+    }
+    this.pending.clear();
+  }
+  close() {
+    this.shut("the app-server connection was closed");
+    this.hangUp();
+  }
+  async initialize(name, version) {
+    await this.call("initialize", {
+      clientInfo: { name, title: null, version },
+      // The queue methods are marked experimental, so this client asks for them.
+      capabilities: { experimentalApi: true, requestAttestation: false }
+    });
+    this.notify("initialized");
+  }
+};
+function encodeFrame(opcode, payload) {
+  const mask = randomBytes(4);
+  const length = payload.length;
+  let head;
+  if (length < 126) {
+    head = Buffer.from([128 | opcode, 128 | length]);
+  } else if (length < 65536) {
+    head = Buffer.alloc(4);
+    head[0] = 128 | opcode;
+    head[1] = 128 | 126;
+    head.writeUInt16BE(length, 2);
+  } else {
+    head = Buffer.alloc(10);
+    head[0] = 128 | opcode;
+    head[1] = 128 | 127;
+    head.writeBigUInt64BE(BigInt(length), 2);
+  }
+  const body = Buffer.from(payload);
+  for (let i = 0; i < length; i++) body[i] ^= mask[i & 3];
+  return Buffer.concat([head, mask, body]);
+}
+function decodeFrames(buffer) {
+  const frames = [];
+  let at = 0;
+  for (; ; ) {
+    if (buffer.length - at < 2) break;
+    const fin = (buffer[at] & 128) !== 0;
+    const opcode = buffer[at] & 15;
+    const masked = (buffer[at + 1] & 128) !== 0;
+    let length = buffer[at + 1] & 127;
+    let offset = at + 2;
+    if (length === 126) {
+      if (buffer.length - at < 4) break;
+      length = buffer.readUInt16BE(at + 2);
+      offset = at + 4;
+    } else if (length === 127) {
+      if (buffer.length - at < 10) break;
+      length = Number(buffer.readBigUInt64BE(at + 2));
+      offset = at + 10;
+    }
+    const maskAt = offset;
+    if (masked) offset += 4;
+    if (buffer.length < offset + length) break;
+    const payload = Buffer.from(buffer.subarray(offset, offset + length));
+    if (masked) for (let i = 0; i < length; i++) payload[i] ^= buffer[maskAt + (i & 3)];
+    frames.push({ fin, opcode, payload });
+    at = offset + length;
+  }
+  return { frames, rest: buffer.subarray(at) };
+}
+function connectSocket(endpoint, options = {}) {
+  const timeoutMs = options.timeoutMs ?? CALL_TIMEOUT_MS;
+  return new Promise((resolve4, reject) => {
+    const socket = endpoint.kind === "unix" ? createConnection(endpoint.path) : createConnection(endpoint.port, endpoint.host);
+    let upgraded = false;
+    let buffer = Buffer.alloc(0);
+    let message = [];
+    const rpc = new Rpc(
+      (text) => socket.write(encodeFrame(1, Buffer.from(text))),
+      () => socket.destroy(),
+      timeoutMs
+    );
+    const fail = (error) => {
+      rpc.shut(error.message);
+      socket.destroy();
+      reject(error);
+    };
+    const handshakeTimer = setTimeout(() => fail(new Error("the app-server did not answer the upgrade")), timeoutMs);
+    socket.on("error", (error) => upgraded ? rpc.shut(error.message) : fail(error));
+    socket.on("close", () => rpc.shut("the app-server closed the connection"));
+    socket.on("connect", () => {
+      socket.write(
+        [
+          "GET / HTTP/1.1",
+          `Host: ${endpoint.kind === "tcp" ? `${endpoint.host}:${endpoint.port}` : "localhost"}`,
+          "Upgrade: websocket",
+          "Connection: Upgrade",
+          `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}`,
+          "Sec-WebSocket-Version: 13",
+          "",
+          ""
+        ].join("\r\n")
+      );
+    });
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (!upgraded) {
+        const end = buffer.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        const status2 = buffer.subarray(0, buffer.indexOf("\r\n")).toString();
+        if (!/^HTTP\/1\.1 101/.test(status2)) return fail(new Error(`the app-server refused the upgrade: ${status2}`));
+        upgraded = true;
+        clearTimeout(handshakeTimer);
+        buffer = buffer.subarray(end + 4);
+        rpc.initialize(options.clientName ?? "wildware-feed-doorbell", options.clientVersion ?? "1").then(() => resolve4(rpc), fail);
+      }
+      const { frames, rest } = decodeFrames(buffer);
+      buffer = rest;
+      for (const frame of frames) {
+        if (frame.opcode === 9) socket.write(encodeFrame(10, frame.payload));
+        else if (frame.opcode === 8) {
+          rpc.shut("the app-server closed the connection");
+          socket.end();
+        } else if (frame.opcode === 1 || frame.opcode === 0) {
+          message.push(frame.payload);
+          if (frame.fin) {
+            const text = Buffer.concat(message).toString("utf8");
+            message = [];
+            rpc.receive(text);
+          }
+        }
+      }
+    });
+  });
+}
+function spawnStdio(codex, options = {}) {
+  const timeoutMs = options.timeoutMs ?? CALL_TIMEOUT_MS;
+  return new Promise((resolve4, reject) => {
+    const child = spawn(codex, ["app-server"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    let rest = "";
+    const rpc = new Rpc(
+      (text) => child.stdin.write(`${text}
+`),
+      () => {
+        child.stdin.end();
+        child.kill();
+      },
+      timeoutMs
+    );
+    child.on("error", (error) => {
+      rpc.shut(error.message);
+      reject(error);
+    });
+    child.on("exit", () => rpc.shut("codex app-server exited"));
+    child.stdin.on("error", () => rpc.shut("codex app-server closed its input"));
+    child.stdout.on("data", (chunk) => {
+      rest += chunk.toString("utf8");
+      let newline;
+      while ((newline = rest.indexOf("\n")) >= 0) {
+        const line = rest.slice(0, newline);
+        rest = rest.slice(newline + 1);
+        if (line.trim()) rpc.receive(line);
+      }
+    });
+    rpc.initialize(options.clientName ?? "wildware-feed-doorbell", options.clientVersion ?? "1").then(
+      () => resolve4(rpc),
+      (error) => {
+        rpc.close();
+        reject(error);
+      }
+    );
+  });
+}
+
+// src/codex.ts
 var CODEX_SUFFIX = "Call get_messages and answer in its thread.";
+var CODEX_SUFFIX_MANY = "Call get_messages and answer each in its thread.";
+var NUDGE_ID_PREFIX = "wildware-feed-doorbell-";
 var QUEUE_TIMEOUT_MS = 8e3;
-var defaultRun = (file, args) => new Promise((resolve4) => {
-  execFile(file, args, { timeout: QUEUE_TIMEOUT_MS, windowsHide: true }, (error, _stdout, stderr) => {
+var BURST_MS = 150;
+var RETRY_MS = [2e3, 5e3, 1e4, 3e4];
+var CLI_GAP_MS = 3e4;
+var QUEUE_FULL = /cannot contain more than \d+ submissions/i;
+var METHOD_NOT_FOUND = -32601;
+var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var NAMEABLE_SOURCES = ["cli", "vscode", "exec", "appServer"];
+var defaultRun = (file, args2) => new Promise((resolve4) => {
+  execFile(file, args2, { timeout: QUEUE_TIMEOUT_MS, windowsHide: true }, (error, _stdout, stderr) => {
     if (!error) return resolve4({ code: 0, stderr });
     const code = typeof error.code === "number" ? error.code : 1;
     resolve4({ code, stderr: stderr || error.message });
   });
 });
-function queueArgs(thread, content) {
-  return ["queue", "--thread", thread, "--message", `${oneLine(content)} ${CODEX_SUFFIX}`];
+function nudgeText(count, latest) {
+  if (count <= 1) return `${oneLine(latest)} ${CODEX_SUFFIX}`;
+  return `${count} new dashboard events. Latest: ${oneLine(latest, 200)} ${CODEX_SUFFIX_MANY}`;
 }
+function queueArgs(thread, content, count = 1) {
+  return ["queue", "--thread", thread, "--message", nudgeText(count, content)];
+}
+function textInput(text) {
+  return [{ type: "text", text, text_elements: [] }];
+}
+function describe(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function countIn(entry) {
+  const text = entry.input?.find((item) => item.type === "text")?.text ?? "";
+  const match = /^(\d+) new dashboard events\./.exec(text);
+  return match ? Number(match[1]) : 1;
+}
+async function resolveThread(server, thread) {
+  if (UUID.test(thread)) return thread;
+  const page = await server.call("thread/list", {
+    searchTerm: thread,
+    limit: 50,
+    sortKey: "updated_at",
+    sourceKinds: NAMEABLE_SOURCES,
+    useStateDbOnly: true
+  });
+  const match = (page?.data ?? []).find((t) => t.name === thread);
+  return match?.id ?? null;
+}
+var Doorbell = class {
+  constructor(deps) {
+    this.deps = deps;
+    this.now = deps.now ?? Date.now;
+    this.setTimer = deps.setTimer ?? ((fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      timer.unref?.();
+      return () => clearTimeout(timer);
+    });
+    this.burstMs = deps.burstMs ?? BURST_MS;
+  }
+  deps;
+  count = 0;
+  latest = "";
+  busy = false;
+  cancelTimer = null;
+  failures = 0;
+  daemon = null;
+  lastCli = Number.NEGATIVE_INFINITY;
+  said = "";
+  stopped = false;
+  /** How many events each of our queue entries stands for, by entry id. */
+  queued = /* @__PURE__ */ new Map();
+  idle = [];
+  now;
+  setTimer;
+  burstMs;
+  /** One dashboard event. Returns at once; the nudge goes out in the background. */
+  ring(content) {
+    if (this.stopped) return;
+    this.count += 1;
+    this.latest = content;
+    this.schedule(this.burstMs);
+  }
+  /** How many events are waiting for a nudge. */
+  get waiting() {
+    return this.count;
+  }
+  /** Resolves when nothing is in flight or scheduled. For tests and shutdown. */
+  settled() {
+    if (!this.busy && !this.cancelTimer) return Promise.resolve();
+    return new Promise((resolve4) => this.idle.push(resolve4));
+  }
+  /** Send what is still waiting, once, then stop. For shutdown. */
+  async finish() {
+    this.cancelTimer?.();
+    this.cancelTimer = null;
+    while (this.busy) await new Promise((resolve4) => this.idle.push(resolve4));
+    if (this.count > 0) await this.flush();
+    this.stop();
+  }
+  stop() {
+    this.stopped = true;
+    this.cancelTimer?.();
+    this.cancelTimer = null;
+    this.daemon?.close();
+    this.daemon = null;
+    this.wake();
+  }
+  wake() {
+    if (this.busy || this.cancelTimer) return;
+    const waiting = this.idle;
+    this.idle = [];
+    for (const resolve4 of waiting) resolve4();
+  }
+  schedule(ms) {
+    if (this.busy || this.cancelTimer || this.stopped) return;
+    this.cancelTimer = this.setTimer(() => {
+      this.cancelTimer = null;
+      void this.flush();
+    }, ms);
+  }
+  /** Send one nudge for everything waiting. Never throws. */
+  async flush() {
+    if (this.busy || this.count === 0 || this.stopped) return this.wake();
+    this.cancelTimer?.();
+    this.cancelTimer = null;
+    this.busy = true;
+    const count = this.count;
+    const latest = this.latest;
+    this.count = 0;
+    let outcome;
+    try {
+      outcome = await this.deliver(count, latest);
+    } catch (error) {
+      this.deps.log(`could not ring Codex: ${describe(error)}`);
+      outcome = { retryInMs: RETRY_MS[Math.min(this.failures, RETRY_MS.length - 1)] };
+    }
+    this.busy = false;
+    if ("route" in outcome) {
+      this.failures = 0;
+      this.deps.onDelivered?.(outcome.route, count);
+      if (this.count > 0) this.schedule(this.burstMs);
+    } else {
+      this.count += count;
+      this.failures += 1;
+      this.schedule(outcome.retryInMs);
+    }
+    this.wake();
+  }
+  /** Say a thing once, until the doorbell's situation changes. */
+  say(message) {
+    if (message === this.said) return;
+    this.said = message;
+    this.deps.log(message);
+  }
+  backoff() {
+    return { retryInMs: RETRY_MS[Math.min(this.failures, RETRY_MS.length - 1)] };
+  }
+  async daemonConnection() {
+    if (this.daemon && !this.daemon.closed) return this.daemon;
+    this.daemon = null;
+    try {
+      this.daemon = await this.deps.connectDaemon();
+      return this.daemon;
+    } catch {
+      return null;
+    }
+  }
+  async deliver(count, latest) {
+    const text = nudgeText(count, latest);
+    const daemon = await this.daemonConnection();
+    if (daemon) {
+      try {
+        return await this.throughDaemon(daemon, count, latest, text);
+      } catch (error) {
+        if (daemon.closed) this.daemon = null;
+        this.deps.log(`the Codex app-server failed (${describe(error)}); trying the queue`);
+      }
+    }
+    let local = null;
+    try {
+      local = await this.deps.connectLocal();
+    } catch (error) {
+      this.say(`no Codex app-server (${describe(error)}); using codex queue`);
+    }
+    if (local) {
+      try {
+        const id = await resolveThread(local, this.deps.thread);
+        if (!id) return this.missing();
+        this.say(
+          "no shared Codex app-server is running, so messages wait for the current turn to end. For instant delivery start one (codex app-server daemon start) and restart the Codex session."
+        );
+        return await this.queue(local, id, count, latest);
+      } catch (error) {
+        if (!(error instanceof RpcError && error.code === METHOD_NOT_FOUND)) {
+          this.deps.log(`queueing through codex app-server failed: ${describe(error)}`);
+          return this.backoff();
+        }
+        this.say("this Codex has no queue methods on its app-server; using codex queue");
+      } finally {
+        local.close();
+      }
+    }
+    return this.throughCli(count, latest);
+  }
+  missing() {
+    this.say(`no Codex session named "${this.deps.thread}". Name it in Codex with /rename ${this.deps.thread}.`);
+    return { retryInMs: RETRY_MS[RETRY_MS.length - 1] };
+  }
+  async throughDaemon(daemon, count, latest, text) {
+    const id = await resolveThread(daemon, this.deps.thread);
+    if (!id) return this.missing();
+    const read = await daemon.call("thread/read", { threadId: id });
+    const status2 = read?.thread?.status?.type;
+    if (status2 === "idle" || status2 === "active") {
+      try {
+        await daemon.call("turn/start", {
+          threadId: id,
+          input: textInput(text),
+          clientUserMessageId: `${NUDGE_ID_PREFIX}${randomUUID2()}`
+        });
+        this.say("connected to the Codex app-server: messages go straight into the session, mid-turn too");
+        return { route: status2 === "active" ? "steered" : "started" };
+      } catch (error) {
+        if (daemon.closed) throw error;
+        this.deps.log(`could not start or join a turn (${describe(error)}); queueing instead`);
+      }
+    } else {
+      this.say(
+        `the Codex session "${this.deps.thread}" is not open in the shared app-server, so messages wait for its turn to end. Restart it while the daemon runs (or with --remote unix://) for instant delivery.`
+      );
+    }
+    return this.queue(daemon, id, count, latest);
+  }
+  /** Put a nudge on Codex's queue, or rewrite the one of ours already there. */
+  async queue(server, id, count, latest) {
+    const list = await server.call("thread/queue/list", { threadId: id, limit: 100 });
+    const mine = (list?.data ?? []).find(
+      (entry) => entry.clientUserMessageId?.startsWith(NUDGE_ID_PREFIX)
+    );
+    if (mine) {
+      const total = (this.queued.get(mine.id) ?? countIn(mine)) + count;
+      await server.call("thread/queue/update", {
+        threadId: id,
+        queuedSubmissionId: mine.id,
+        input: textInput(nudgeText(total, latest))
+      });
+      this.queued.set(mine.id, total);
+      return { route: "merged" };
+    }
+    try {
+      const added = await server.call("thread/queue/add", {
+        threadId: id,
+        input: textInput(nudgeText(count, latest)),
+        clientUserMessageId: `${NUDGE_ID_PREFIX}${randomUUID2()}`
+      });
+      const entry = added?.queuedSubmission?.id;
+      if (entry) this.queued.set(entry, count);
+      return { route: "queued" };
+    } catch (error) {
+      if (QUEUE_FULL.test(describe(error))) {
+        this.deps.log("Codex's queue is full; it already has messages waiting, so this one is covered by them");
+        return { route: "queue-full" };
+      }
+      throw error;
+    }
+  }
+  async throughCli(count, latest) {
+    const since = this.now() - this.lastCli;
+    if (since < CLI_GAP_MS) return { retryInMs: CLI_GAP_MS - since };
+    let result;
+    try {
+      result = await this.deps.runCli(queueArgs(this.deps.thread, latest, count));
+    } catch (error) {
+      this.deps.log(`codex queue failed: ${describe(error)}`);
+      return this.backoff();
+    }
+    if (result.code === 0) {
+      this.lastCli = this.now();
+      return { route: "cli" };
+    }
+    if (QUEUE_FULL.test(result.stderr)) {
+      this.lastCli = this.now();
+      this.deps.log("Codex's queue is full; it already has messages waiting, so this one is covered by them");
+      return { route: "queue-full" };
+    }
+    this.deps.log(`codex queue failed (exit ${result.code}): ${result.stderr.trim().split("\n")[0] ?? ""}`);
+    return this.backoff();
+  }
+};
 async function runDoorbell(options) {
   const run2 = options.run ?? defaultRun;
   const codex = options.codex ?? "codex";
   const log = options.log ?? ((message) => process.stderr.write(`agent-dashboard doorbell: ${message}
 `));
-  await runBridge({
-    baseUrl: options.baseUrl,
-    token: options.token,
-    fetch: options.fetch,
-    sleep: options.sleep,
-    signal: options.signal,
+  const endpoint = (options.remote ? parseEndpoint(options.remote) : null) ?? { kind: "unix", path: daemonSocketPath() };
+  const bell = new Doorbell({
+    thread: options.thread,
+    connectDaemon: options.connectDaemon ?? (() => connectSocket(endpoint)),
+    connectLocal: options.connectLocal ?? (() => spawnStdio(codex)),
+    runCli: (args2) => run2(codex, args2),
     log,
-    notify: async (content) => {
-      try {
-        const { code, stderr } = await run2(codex, queueArgs(options.thread, content));
-        if (code !== 0) {
-          log(`codex queue failed (exit ${code}): ${stderr.trim().split("\n")[0] ?? ""}`);
-        }
-      } catch (e) {
-        log(`codex queue failed: ${e instanceof Error ? e.message : "unknown error"}`);
-      }
-    }
+    burstMs: options.burstMs,
+    onDelivered: options.onDelivered
   });
+  try {
+    await runBridge({
+      baseUrl: options.baseUrl,
+      token: options.token,
+      fetch: options.fetch,
+      sleep: options.sleep,
+      signal: options.signal,
+      log,
+      notify: async (content) => bell.ring(content)
+    });
+    await bell.finish();
+  } finally {
+    bell.stop();
+  }
 }
 
+// src/codex-install.ts
+import { chmodSync as chmodSync2, existsSync, mkdirSync as mkdirSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { dirname as dirname2, join as join4 } from "node:path";
+function serviceName(thread) {
+  const slug = thread.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  return `wildware-feed-doorbell${slug ? `-${slug}` : ""}`;
+}
+function args(service) {
+  const list = [service.node, service.script, "codex", "--thread", service.thread, "--url", service.url];
+  if (service.remote) list.push("--remote", service.remote);
+  return list;
+}
+function systemdQuote(value) {
+  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "$$$$").replace(/%/g, "%%");
+  return `"${escaped}"`;
+}
+function systemdEnv(name, value) {
+  return `Environment=${systemdQuote(`${name}=${value}`)}`;
+}
+function systemdUnit(service) {
+  const lines = [
+    "[Unit]",
+    `Description=Wildware Feed doorbell for the Codex session ${service.thread.replace(/[\r\n%]/g, " ")}`,
+    "After=network-online.target",
+    "Wants=network-online.target",
+    "",
+    "[Service]",
+    `ExecStart=${args(service).map(systemdQuote).join(" ")}`,
+    "Restart=always",
+    "RestartSec=5"
+  ];
+  if (service.path) lines.push(systemdEnv("PATH", service.path));
+  if (service.codexHome) lines.push(systemdEnv("CODEX_HOME", service.codexHome));
+  lines.push("", "[Install]", "WantedBy=default.target", "");
+  return lines.join("\n");
+}
+function xml(value) {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function launchdPlist(service, logFile) {
+  const env = [];
+  if (service.path) env.push(`		<key>PATH</key>
+		<string>${xml(service.path)}</string>`);
+  if (service.codexHome) env.push(`		<key>CODEX_HOME</key>
+		<string>${xml(service.codexHome)}</string>`);
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    "<dict>",
+    "	<key>Label</key>",
+    `	<string>dev.wildware.${serviceName(service.thread)}</string>`,
+    "	<key>ProgramArguments</key>",
+    "	<array>",
+    ...args(service).map((arg) => `		<string>${xml(arg)}</string>`),
+    "	</array>",
+    ...env.length ? ["	<key>EnvironmentVariables</key>", "	<dict>", ...env, "	</dict>"] : [],
+    "	<key>RunAtLoad</key>",
+    "	<true/>",
+    "	<key>KeepAlive</key>",
+    "	<true/>",
+    "	<key>StandardErrorPath</key>",
+    `	<string>${xml(logFile)}</string>`,
+    "</dict>",
+    "</plist>",
+    ""
+  ].join("\n");
+}
+function installDoorbell(service, options) {
+  let savedToken = null;
+  const tokenFile = join4(options.configHome, "wildware-feed", "token");
+  if (options.envToken?.trim() && !existsSync(tokenFile)) {
+    mkdirSync3(dirname2(tokenFile), { recursive: true, mode: 448 });
+    writeFileSync3(tokenFile, `${options.envToken.trim()}
+`, { mode: 384 });
+    chmodSync2(tokenFile, 384);
+    savedToken = tokenFile;
+  }
+  const name = serviceName(service.thread);
+  if (options.platform === "darwin") {
+    const file2 = join4(options.home, "Library", "LaunchAgents", `dev.wildware.${name}.plist`);
+    const log = join4(options.home, "Library", "Logs", `${name}.log`);
+    mkdirSync3(dirname2(file2), { recursive: true });
+    writeFileSync3(file2, launchdPlist(service, log));
+    return {
+      file: file2,
+      savedToken,
+      next: [`launchctl bootout gui/$(id -u) "${file2}" 2>/dev/null; launchctl bootstrap gui/$(id -u) "${file2}"`, `tail -f "${log}"`]
+    };
+  }
+  const file = join4(options.configHome, "systemd", "user", `${name}.service`);
+  mkdirSync3(dirname2(file), { recursive: true });
+  writeFileSync3(file, systemdUnit(service));
+  return {
+    file,
+    savedToken,
+    next: [
+      "systemctl --user daemon-reload",
+      `systemctl --user enable ${name}`,
+      `systemctl --user restart ${name}`,
+      `journalctl --user -u ${name} -f`
+    ]
+  };
+}
+
+// src/cli.ts
+import { homedir as homedir3 } from "node:os";
+
 // src/secret.ts
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync as readFileSync3, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { closeSync, constants, existsSync as existsSync2, fstatSync, lstatSync, openSync, readFileSync as readFileSync3, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { basename, dirname as dirname2, join as join3, resolve as resolve2 } from "node:path";
+import { randomBytes as randomBytes2 } from "node:crypto";
+import { basename, dirname as dirname3, join as join5, resolve as resolve2 } from "node:path";
 function committable(path) {
-  let dir = dirname2(resolve2(path));
-  while (!existsSync(dir) && dirname2(dir) !== dir) dir = dirname2(dir);
-  const git = (args) => {
+  let dir = dirname3(resolve2(path));
+  while (!existsSync2(dir) && dirname3(dir) !== dir) dir = dirname3(dir);
+  const git = (args2) => {
     try {
-      execFileSync2("git", ["-C", dir, ...args], { stdio: "ignore" });
+      execFileSync2("git", ["-C", dir, ...args2], { stdio: "ignore" });
       return true;
     } catch {
       return false;
@@ -961,7 +1603,7 @@ function linkFrom(dashboard, link) {
   }
   return target.href;
 }
-async function tool(url, token, name, args, io) {
+async function tool(url, token, name, args2, io) {
   if (/[\r\n\0]/.test(token)) throw new SecretError("this project's token holds a line break: pair again, or check AGENT_DASHBOARD_TOKEN");
   const response = await quietFetch(io, "the dashboard could not be reached", `${origin(url)}/mcp`, {
     method: "POST",
@@ -972,7 +1614,7 @@ async function tool(url, token, name, args, io) {
       Accept: "application/json, text/event-stream",
       "Content-Type": "application/json"
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args2 } })
   });
   if (response.status === 401) throw new SecretError("the dashboard refused this project's token: pair again, or check AGENT_DASHBOARD_TOKEN");
   if (!response.ok) throw new SecretError(`the dashboard said ${response.status}`);
@@ -993,9 +1635,9 @@ async function tool(url, token, name, args, io) {
   return data;
 }
 function writePrivate(path, bytes) {
-  const temp = join3(dirname2(path), `.${basename(path)}.${randomBytes(6).toString("hex")}.tmp`);
+  const temp = join5(dirname3(path), `.${basename(path)}.${randomBytes2(6).toString("hex")}.tmp`);
   try {
-    writeFileSync3(temp, bytes, { mode: 384, flag: "wx" });
+    writeFileSync4(temp, bytes, { mode: 384, flag: "wx" });
     renameSync(temp, path);
   } catch (e) {
     rmSync2(temp, { force: true });
@@ -1049,7 +1691,7 @@ async function getSecret(options, io = {}) {
   const variable = options.as ?? options.name;
   if (envFile && !ENV_NAME.test(variable)) throw new SecretError(`${variable} is not an environment variable name: pass --as NAME`);
   const target = to ?? envFile;
-  if (to && !options.force && existsSync(to)) {
+  if (to && !options.force && existsSync2(to)) {
     throw new SecretError(`${to} already exists: pass --force to replace it, or choose another file`);
   }
   if ((io.committable ?? committable)(target)) {
@@ -1079,9 +1721,9 @@ async function getSecret(options, io = {}) {
 async function putSecret(options, io = {}) {
   const bytes = readFileSync3(options.from);
   if (bytes.length === 0) throw new SecretError(`${options.from} is empty`);
-  const args = { name: options.name };
-  if (options.note) args.note = options.note;
-  const grant = await tool(options.url, options.token, "create_secret_upload", args, io);
+  const args2 = { name: options.name };
+  if (options.note) args2.note = options.note;
+  const grant = await tool(options.url, options.token, "create_secret_upload", args2, io);
   if (typeof grant.upload_url !== "string") throw new SecretError("the dashboard gave no upload link");
   const link = linkFrom(options.url, grant.upload_url);
   const response = await quietFetch(io, "the upload link could not be reached", link, {
@@ -1121,9 +1763,9 @@ function watch(opened, current, same, everyMs, parent) {
 }
 
 // src/prompts.ts
-import { closeSync as closeSync2, existsSync as existsSync2, mkdirSync as mkdirSync3, openSync as openSync2, readdirSync, readSync, readFileSync as readFileSync4, rmSync as rmSync3, statSync, writeFileSync as writeFileSync4 } from "node:fs";
-import { homedir } from "node:os";
-import { basename as basename2, dirname as dirname3, join as join4 } from "node:path";
+import { closeSync as closeSync2, existsSync as existsSync3, mkdirSync as mkdirSync4, openSync as openSync2, readdirSync, readSync, readFileSync as readFileSync4, rmSync as rmSync3, statSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { basename as basename2, dirname as dirname4, join as join6 } from "node:path";
 
 // src/redact.ts
 var MAX_COMMAND = 300;
@@ -1177,11 +1819,11 @@ function str(value) {
   return typeof value === "string" && value.trim() ? value : null;
 }
 function describeCall(toolName, input) {
-  const args = input ?? {};
-  const path = str(args.file_path) ?? str(args.notebook_path) ?? str(args.path);
+  const args2 = input ?? {};
+  const path = str(args2.file_path) ?? str(args2.notebook_path) ?? str(args2.path);
   switch (toolName) {
     case "Bash":
-      return { action: "run a command", subject: truncate(redact(str(args.command) ?? "")) };
+      return { action: "run a command", subject: truncate(redact(str(args2.command) ?? "")) };
     case "Write":
       return { action: "write a file", subject: truncate(path ?? "?", 200) };
     case "Edit":
@@ -1193,18 +1835,18 @@ function describeCall(toolName, input) {
       return { action: "read a file", subject: truncate(path ?? "?", 200) };
     case "Glob":
     case "Grep":
-      return { action: "search files", subject: truncate(redact(`${str(args.pattern) ?? ""}${path ? ` in ${path}` : ""}`), 200) };
+      return { action: "search files", subject: truncate(redact(`${str(args2.pattern) ?? ""}${path ? ` in ${path}` : ""}`), 200) };
     case "WebFetch":
-      return { action: "fetch a web page", subject: safeUrl(str(args.url) ?? "?") };
+      return { action: "fetch a web page", subject: safeUrl(str(args2.url) ?? "?") };
     case "WebSearch":
-      return { action: "search the web", subject: truncate(redact(str(args.query) ?? ""), 200) };
+      return { action: "search the web", subject: truncate(redact(str(args2.query) ?? ""), 200) };
     case "Task":
     case "Agent":
-      return { action: "start a helper agent", subject: truncate(redact(str(args.description) ?? ""), 200) };
+      return { action: "start a helper agent", subject: truncate(redact(str(args2.description) ?? ""), 200) };
     default: {
       const mcp = /^mcp__(.+?)__(.+)$/.exec(toolName);
-      const inner = mcp?.[2] === "call_tool" ? str(args.name) : null;
-      const shown = inner && args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments) ? args.arguments : inner ? {} : args;
+      const inner = mcp?.[2] === "call_tool" ? str(args2.name) : null;
+      const shown = inner && args2.arguments && typeof args2.arguments === "object" && !Array.isArray(args2.arguments) ? args2.arguments : inner ? {} : args2;
       const keys = Object.keys(shown).slice(0, 8).join(", ");
       const name = mcp ? `${inner ? truncate(inner.replace(/^mcp__.+__/, "").replace(/[^\w.-]/g, ""), 80) : mcp[2]} (${mcp[1]})` : toolName;
       return { action: `use ${name}`, subject: keys ? `arguments: ${keys}` : "no arguments" };
@@ -1226,7 +1868,7 @@ function promptsOn(env) {
 }
 var DashboardError = class extends Error {
 };
-async function callTool(d, name, args, io = {}, signal) {
+async function callTool(d, name, args2, io = {}, signal) {
   let response;
   try {
     response = await (io.fetch ?? globalThis.fetch)(`${origin(d.url)}/mcp`, {
@@ -1235,7 +1877,7 @@ async function callTool(d, name, args, io = {}, signal) {
       redirect: "error",
       signal,
       headers: { Authorization: `Bearer ${d.token}`, Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args2 } })
     });
   } catch (e) {
     if (signal?.aborted) throw e;
@@ -1305,10 +1947,10 @@ async function ask(d, asks, options, io = {}) {
   };
   try {
     for (const a of asks) {
-      const args = { kind: a.kind, question: a.question, detail: a.detail, options: a.options, timeout_s, priority: "high" };
-      if (a.min !== void 0) args.min = a.min;
-      if (options.channel) args.channel = options.channel;
-      const r = await callTool(d, "request_input", args, io);
+      const args2 = { kind: a.kind, question: a.question, detail: a.detail, options: a.options, timeout_s, priority: "high" };
+      if (a.min !== void 0) args2.min = a.min;
+      if (options.channel) args2.channel = options.channel;
+      const r = await callTool(d, "request_input", args2, io);
       results.push(r);
       if (r.state === "pending" && typeof r.request_id === "string") open[results.length - 1] = r.request_id;
       else if (!answeredByHuman(r)) {
@@ -1426,9 +2068,9 @@ function transcriptsFor(input) {
   if (input.agent_transcript_path) paths.add(input.agent_transcript_path);
   if (input.transcript_path) {
     paths.add(input.transcript_path);
-    const sub = join4(input.transcript_path.replace(/\.jsonl$/, ""), "subagents");
+    const sub = join6(input.transcript_path.replace(/\.jsonl$/, ""), "subagents");
     try {
-      for (const f of readdirSync(sub)) if (f.endsWith(".jsonl")) paths.add(join4(sub, f));
+      for (const f of readdirSync(sub)) if (f.endsWith(".jsonl")) paths.add(join6(sub, f));
     } catch {
     }
   }
@@ -1471,7 +2113,7 @@ var Decided = class {
 };
 function home(path) {
   if (!path) return "?";
-  const h = homedir();
+  const h = homedir2();
   return h && (path === h || path.startsWith(`${h}/`)) ? `~${path.slice(h.length)}` : path;
 }
 function who(d, cwd) {
@@ -1606,7 +2248,7 @@ function refusalsIn(entries, known = /* @__PURE__ */ new Map(), since = 0) {
   return out;
 }
 function statePath(data, sessionId) {
-  return join4(data, "refusals", `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}.json`);
+  return join6(data, "refusals", `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}.json`);
 }
 function readState(path) {
   try {
@@ -1617,11 +2259,11 @@ function readState(path) {
   }
 }
 function writeState(path, state, now) {
-  mkdirSync3(dirname3(path), { recursive: true, mode: 448 });
-  writeFileSync4(path, JSON.stringify(state), { mode: 384 });
+  mkdirSync4(dirname4(path), { recursive: true, mode: 448 });
+  writeFileSync5(path, JSON.stringify(state), { mode: 384 });
   try {
-    for (const f of readdirSync(dirname3(path))) {
-      const p = join4(dirname3(path), f);
+    for (const f of readdirSync(dirname4(path))) {
+      const p = join6(dirname4(path), f);
       if (now - statSync(p).mtimeMs > 7 * 24 * 36e5) rmSync3(p, { force: true });
     }
   } catch {
@@ -1655,7 +2297,7 @@ async function reportRefusals(input, d, data, io = {}) {
   } else {
     const paths = input.hook_event_name === "SubagentStop" && input.agent_transcript_path ? [input.agent_transcript_path] : input.transcript_path ? [input.transcript_path] : [];
     for (const p of paths) {
-      if (!existsSync2(p)) continue;
+      if (!existsSync3(p)) continue;
       const first = state.offsets[p] === void 0;
       const tail = new Tail(p, state.offsets[p] ?? null);
       found.push(...refusalsIn(tail.read(), void 0, first ? now - CARD_FOR_MS : 0));
@@ -1822,7 +2464,7 @@ function status(store, env) {
 }
 function doorbellConnection(env, url, readTokenFile = () => {
   try {
-    return readFileSync5(join5(env.XDG_CONFIG_HOME?.trim() || join5(env.HOME ?? "", ".config"), "wildware-feed", "token"), "utf8");
+    return readFileSync5(join7(env.XDG_CONFIG_HOME?.trim() || join7(env.HOME ?? "", ".config"), "wildware-feed", "token"), "utf8");
   } catch {
     return null;
   }
@@ -1887,15 +2529,15 @@ async function monitor(store, env) {
 }
 function dataDirFor(script) {
   if (!script) return null;
-  const bin = dirname4(resolve3(script));
-  const version = dirname4(bin);
-  const plugin = dirname4(version);
-  const marketplace = dirname4(plugin);
-  const cache = dirname4(marketplace);
-  const plugins = dirname4(cache);
+  const bin = dirname5(resolve3(script));
+  const version = dirname5(bin);
+  const plugin = dirname5(version);
+  const marketplace = dirname5(plugin);
+  const cache = dirname5(marketplace);
+  const plugins = dirname5(cache);
   if (basename3(bin) !== "bin" || basename3(cache) !== "cache" || basename3(plugins) !== "plugins") return null;
   const id = `${basename3(plugin)}-${basename3(marketplace)}`.replace(/[^a-zA-Z0-9_-]/g, "-");
-  return join5(plugins, "data", id);
+  return join7(plugins, "data", id);
 }
 async function run(argv, env = process.env, script = process.argv[1]) {
   const { values, positionals } = parseArgs({
@@ -1913,14 +2555,22 @@ async function run(argv, env = process.env, script = process.argv[1]) {
       as: { type: "string" },
       from: { type: "string" },
       note: { type: "string" },
-      thread: { type: "string" }
+      thread: { type: "string" },
+      remote: { type: "string" }
     }
   });
   const [command, sub] = positionals;
   if (command === "codex") {
     const thread = values.thread?.trim();
-    if (!thread) {
-      process.stderr.write("Usage: feed.mjs codex --thread <codex session name> [--url <dashboard>]\n");
+    const remote = values.remote?.trim() || void 0;
+    if (!thread || sub && sub !== "install") {
+      process.stderr.write(
+        "Usage: feed.mjs codex [install] --thread <codex session name> [--url <dashboard>] [--remote unix://PATH|ws://host:port]\n"
+      );
+      return 2;
+    }
+    if (remote && !parseEndpoint(remote, env)) {
+      process.stderr.write("agent-dashboard doorbell: --remote takes unix://, unix://PATH or ws://host:port\n");
       return 2;
     }
     const found = doorbellConnection(env, values.url);
@@ -1929,9 +2579,36 @@ async function run(argv, env = process.env, script = process.argv[1]) {
 `);
       return 2;
     }
+    if (sub === "install") {
+      const home2 = env.HOME ?? homedir3();
+      const done = installDoorbell(
+        {
+          thread,
+          url: found.url,
+          remote,
+          node: process.execPath,
+          script: resolve3(script ?? process.argv[1]),
+          path: env.PATH,
+          codexHome: env.CODEX_HOME?.trim() || void 0
+        },
+        {
+          platform: process.platform,
+          home: home2,
+          configHome: env.XDG_CONFIG_HOME?.trim() || join7(home2, ".config"),
+          envToken: env.AGENT_DASHBOARD_TOKEN
+        }
+      );
+      if (done.savedToken) process.stdout.write(`Saved the token to ${done.savedToken} (only you can read it).
+`);
+      process.stdout.write(`Wrote ${done.file}
+Start it with:
+${done.next.map((line) => `  ${line}`).join("\n")}
+`);
+      return 0;
+    }
     process.stderr.write(`agent-dashboard doorbell: ringing Codex session "${thread}" for ${found.url}
 `);
-    await runDoorbell({ baseUrl: found.url, token: found.token, thread });
+    await runDoorbell({ baseUrl: found.url, token: found.token, thread, remote });
     return 0;
   }
   const data = values.data?.trim() || env.CLAUDE_PLUGIN_DATA?.trim() || dataDirFor(script);
@@ -2038,7 +2715,7 @@ async function run(argv, env = process.env, script = process.argv[1]) {
       }
     }
     default:
-      say("Usage: feed.mjs <headers|session-start|monitor|codex|status|forget|pair start|pair wait|secret get|secret put|prompt|refused> --data <dir> [--project <dir>]");
+      say("Usage: feed.mjs <headers|session-start|monitor|codex|codex install|status|forget|pair start|pair wait|secret get|secret put|prompt|refused> --data <dir> [--project <dir>]");
       return 2;
   }
 }

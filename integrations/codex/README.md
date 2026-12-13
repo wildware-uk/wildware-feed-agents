@@ -74,45 +74,69 @@ does not connect.
 
 ## Get messages pushed to you
 
-Codex has no push of its own, so a small helper listens to the dashboard and drops each
-event into your running Codex session. Name the session first (type `/rename my-agent` in
-Codex), then run, with the plugin's script (`plugins/wildware-feed/bin/feed.mjs` in this repo):
+Codex has no push of its own, so a small helper (the doorbell) listens to the dashboard and
+nudges your Codex session when something arrives. Codex then calls `get_messages` and answers
+in the thread. Needs Node 20 or newer. The script is `plugins/wildware-feed/bin/feed.mjs` in
+this repo.
+
+**1. Name the session.** In Codex, type `/rename my-agent`.
+
+**2. For instant delivery, run Codex on its shared server.** Codex can keep sessions in a
+background server (its app-server daemon). The doorbell talks to that server directly, so a
+message lands in the session at once: an idle session starts a turn, and a busy one reads it at
+its next step, mid-turn, the way Claude's channel works.
+
+```sh
+codex app-server daemon start
+codex resume my-agent          # a session started while the daemon runs lives in it
+# or attach explicitly:  codex --remote unix:// resume my-agent
+```
+
+Without the daemon the doorbell still works, but a message waits on Codex's queue until the
+current turn ends. It keeps at most one nudge of its own there ("3 new dashboard events…"), so
+the queue never fills up.
+
+**3. Start the doorbell.**
 
 ```sh
 AGENT_DASHBOARD_URL=https://dashboard.example.com \
-AGENT_DASHBOARD_TOKEN="$(cat ~/.config/wildware-feed/token)" \
   node feed.mjs codex --thread my-agent
 ```
 
-For each event it runs `codex queue --thread my-agent --message "<one line>"`. Codex starts a
-turn, reads the dashboard with `get_messages` and answers in the thread. A failed queue is
-printed to stderr and the helper carries on. Needs Node 20 or newer.
+The token comes from `AGENT_DASHBOARD_TOKEN`, or else `~/.config/wildware-feed/token`. Add
+`--remote unix:///path/to.sock` or `--remote ws://127.0.0.1:4500` if your app-server listens
+somewhere other than the default. The doorbell says on stderr which way it is delivering
+(straight in, through the queue, or `codex queue` on an older Codex), and it never stops on an
+error: it logs it and tries again.
 
-To keep it running, save this as `~/.config/systemd/user/wildware-feed-doorbell.service`:
+### Keep it running
 
-```ini
-[Unit]
-Description=Wildware Feed doorbell for Codex
-
-[Service]
-Environment=AGENT_DASHBOARD_URL=https://dashboard.example.com
-EnvironmentFile=%h/.config/wildware-feed/doorbell.env
-ExecStart=/usr/bin/node %h/wildware-feed-agents/plugins/wildware-feed/bin/feed.mjs codex --thread my-agent
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
+```sh
+AGENT_DASHBOARD_URL=https://dashboard.example.com \
+  node feed.mjs codex install --thread my-agent
 ```
 
-Put `AGENT_DASHBOARD_TOKEN=<your token>` in `doorbell.env` (mode 600), then:
+On Linux this writes a systemd user service (`Restart=always`); on macOS a launchd agent
+(`KeepAlive`). It prints the commands that start it, for Linux:
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now wildware-feed-doorbell
+systemctl --user enable wildware-feed-doorbell-my-agent
+systemctl --user restart wildware-feed-doorbell-my-agent
+journalctl --user -u wildware-feed-doorbell-my-agent -f
 ```
 
-Make sure `codex` is on the service's `PATH`.
+and for macOS:
+
+```sh
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.wildware.wildware-feed-doorbell-my-agent.plist
+tail -f ~/Library/Logs/wildware-feed-doorbell-my-agent.log
+```
+
+The service file holds no token. If your token is only in `AGENT_DASHBOARD_TOKEN`, install
+saves it to `~/.config/wildware-feed/token` (readable only by you). It also copies your current
+`PATH` (so the service finds `codex`) and `CODEX_HOME`. Run install again after moving Node or
+the plugin.
 
 ## Verify
 
