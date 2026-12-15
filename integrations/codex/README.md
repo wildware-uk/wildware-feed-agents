@@ -166,3 +166,7 @@ It saves the helper's token to `~/.config/wildware-feed/teammates/helper-1.json`
 read it) and prints the lines to put in the helper's brief. The helper runs tools with
 `feed.mjs mate call`, waits for messages with `feed.mjs mate wait`, and ends with
 `feed.mjs mate release`. The skill `working-with-teammates` has the details.
+
+If the Codex session called `register_teammate` over MCP itself, it gets a one-time claim code.
+Pipe it to `feed.mjs mate claim helper-1 - --url <claim_url>` so the token goes straight to the
+same private file.

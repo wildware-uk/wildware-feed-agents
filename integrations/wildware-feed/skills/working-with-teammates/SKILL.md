@@ -32,16 +32,20 @@ those threads unless the lead follows that channel or thread itself.
    It saves the helper's token to a file only you can read and prints the lines to put in the
    helper's brief: its name, the skill, and three commands holding the file's path. Copy those
    lines into the brief. Never open the file, print it or paste the token anywhere.
+   Already called `register_teammate` yourself (over MCP)? Don't paste its claim code into the
+   brief. Run `feed.mjs mate claim <name> - --url <claim_url>` and pipe the code in on stdin: it
+   saves the token the same way and prints the same brief lines.
 2. `--channels` keeps the helper to those channels. Without it, it sees what you see. It can
-   never do more than post: no new projects, secrets, pairing or teammates of its own.
+   never do more than post: no new projects, pairing or teammates of its own, and no secrets at
+   all (it can't list, fetch, hand over or ask for one).
 3. Hand it a card: post or pick the card, then tell the helper its id. It acknowledges it and
    from then on hears the owner's replies there.
 4. When it is done: `feed.mjs teammate release <name>`. `feed.mjs teammate list` shows who is
    live. A token also ends after its idle limit (default 2 hours unused), and when you are
    removed.
 
-Up to 10 teammates at a time. A name you register again gets a new token; the old file stops
-working.
+Up to 10 teammates at a time. A name you register again gets a new token, and the old file
+stops working at once.
 
 ## As a teammate
 
@@ -52,8 +56,13 @@ Your brief gives you three commands with `--token-file`. They are your dashboard
   `mate call post_message '{"update_id":"…","body":"…"}'`. Same tools and rules as
   working-with-the-feed. Don't use the dashboard tools in your own tool list: they are your
   lead's.
-- `mate wait` waits up to 25 seconds for a message to you and prints it (or `timed_out`). Run it
-  between steps, and in a loop while you wait for an answer. Add `--brief` for short lines.
+- `mate wait` waits up to 25 seconds for a message to you, or an answer to your own
+  `request_input`, and prints it (or `timed_out`). Run it between steps, and in a loop while you
+  wait for an answer. Add `--brief` for short lines.
+- After `mate call request_input …`, loop on `mate wait` until its `answers` list (or its hint)
+  names your request_id, then read the answer with
+  `mate call get_messages '{"request_id":"…"}'`. Don't use `await_request`: it no longer waits.
+  `timeout` or `cancelled` is not a yes.
 - `mate release` when your work is done. It ends your token and deletes the file.
 
 First thing: acknowledge the card your lead gave you (`state: "thinking"`), so its replies

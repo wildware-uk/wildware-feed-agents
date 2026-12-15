@@ -15,7 +15,7 @@
  *   prompt        the PermissionRequest hook: asks the owner on the dashboard too (./prompts.ts)
  *   refused       the Stop, SubagentStop and PermissionDenied hooks: lists refused tool calls
  *   teammate add|list|release   the lead brings in a helper with its own short-lived token (./teammate.ts)
- *   mate call|wait|release      a helper uses that token: run a tool, wait for a message, end it
+ *   mate claim|call|wait|release  claim a code into a token file; a helper uses that token: run a tool, wait, end it
  *
  * Every command takes `--data <plugin data dir>` and `--project <dir>`; the
  * plugin's own files pass `${CLAUDE_PLUGIN_DATA}` and `${CLAUDE_PROJECT_DIR}`.
@@ -37,7 +37,7 @@ import { homedir } from 'node:os';
 import { getSecret, putSecret, SecretError } from './secret';
 import { watch } from './follow';
 import { callTool, permissionPrompt, promptsOn, reportRefusals, type Dashboard, type HookInput } from './prompts';
-import { addTeammate, jsonArgs, matesDir, mateCall, mateRelease } from './teammate';
+import { addTeammate, claimToFile, jsonArgs, matesDir, mateCall, mateRelease } from './teammate';
 
 /**
  * What the hook saves for the monitor. No token: that is in the store.
@@ -187,6 +187,7 @@ export function leadTarget(store: Store, env: NodeJS.ProcessEnv, flag: string | 
 }
 
 type Flags = {
+	url?: string;
 	about?: string;
 	channels?: string;
 	'idle-minutes'?: string;
@@ -249,7 +250,7 @@ export async function teammate(
 }
 
 const MATE_USAGE =
-	"Usage: mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate release; each with --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
+	"Usage: mate claim <name> <code|-> --url <dashboard> [--to <file>] | mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate release; call, wait and release take --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
 
 /** The teammate token file a `mate` command uses. */
 export function mateFile(flags: Flags, env: NodeJS.ProcessEnv): string | null {
@@ -260,8 +261,32 @@ export function mateFile(flags: Flags, env: NodeJS.ProcessEnv): string | null {
 }
 
 /** `mate call|wait|release`, run by a helper with its own token. Prints the tool's result. */
-export async function mate(sub: string | undefined, rest: string[], flags: Flags, env: NodeJS.ProcessEnv): Promise<number> {
+export async function mate(
+	sub: string | undefined,
+	rest: string[],
+	flags: Flags,
+	env: NodeJS.ProcessEnv,
+	script?: string,
+	stdin: () => string = () => readFileSync(0, 'utf8')
+): Promise<number> {
 	const say = (text: string) => process.stdout.write(`${text}\n`);
+	if (sub === 'claim') {
+		// A lead that called register_teammate itself (a Codex lead over MCP): the code goes straight to a file.
+		const url = flags.url?.trim() || env.AGENT_DASHBOARD_URL?.trim() || env.DASHBOARD_URL?.trim();
+		if (!rest[0] || !rest[1] || !url) {
+			say(MATE_USAGE);
+			return 2;
+		}
+		try {
+			// "-" reads the code from stdin, so it stays out of the process list and shell history.
+			const code = rest[1] === '-' ? stdin().trim() : rest[1];
+			say(await claimToFile(url, code, { name: rest[0], to: flags.to, script }, env));
+			return 0;
+		} catch (e) {
+			say(`mate claim: ${e instanceof Error ? e.message : 'failed'}`);
+			return 1;
+		}
+	}
 	const file = mateFile(flags, env);
 	if (!file || (sub !== 'call' && sub !== 'wait' && sub !== 'release') || (sub === 'call' && !rest[0])) {
 		say(MATE_USAGE);
@@ -453,7 +478,7 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 		}
 	});
 	const [command, sub] = positionals;
-	if (command === 'mate') return mate(sub, positionals.slice(2), values, env);
+	if (command === 'mate') return mate(sub, positionals.slice(2), values, env, script);
 	if (command === 'codex') {
 		/* c8 ignore start -- the process wrapper; what it calls is tested. */
 		const thread = values.thread?.trim();

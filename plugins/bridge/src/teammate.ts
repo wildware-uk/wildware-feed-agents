@@ -5,6 +5,7 @@
  *   teammate add <name>      the lead registers a helper and saves its token to a file (0600)
  *   teammate list            the lead's live helpers
  *   teammate release <name>  the lead ends a helper's token
+ *   mate claim <name> <code> a lead that called register_teammate itself saves the helper's token
  *   mate call <tool> [json]  a helper runs one dashboard tool with its own token
  *   mate wait                a helper waits (up to 25 s) for a message to it
  *   mate release             a helper ends its own token and deletes its file
@@ -98,9 +99,22 @@ export async function addTeammate(lead: Dashboard, o: AddOptions, env: NodeJS.Pr
 	const registered = await callTool(lead, 'register_teammate', args, io);
 	const code = registered.claim_code;
 	if (typeof code !== 'string' || !code) throw new TeammateError('the dashboard gave no claim code');
-	const got = await claim(lead.url, code, io);
+	return claimToFile(lead.url, code, { name: o.name, lead: lead.agent, to: o.to, script: o.script }, env, io);
+}
+
+export type ClaimOptions = { name: string; lead?: string | null; to?: string; script?: string };
+
+/**
+ * Swaps a claim code the lead was given (by `teammate add`, or by calling register_teammate itself
+ * over MCP) for the teammate's token, saves it to a file only this user can read, and returns the
+ * lines to print: the path and the helper's brief, never the token.
+ */
+export async function claimToFile(url: string, code: string, o: ClaimOptions, env: NodeJS.ProcessEnv, io: Io = {}): Promise<string> {
+	if (!NAME.test(o.name)) throw new TeammateError('a teammate name is letters, digits, dots, dashes and underscores (up to 64)');
+	if (!safeTransport(url)) throw new TeammateError('the dashboard address must be https (or a private network)');
+	const got = await claim(url, code.trim(), io);
 	const path = resolve(o.to ?? join(matesDir(env), `${o.name}.json`));
-	const file: MateFile = { url: lead.url, token: got.token, name: got.name || o.name, lead: got.lead ?? lead.agent, idle_minutes: got.idle_minutes };
+	const file: MateFile = { url: origin(url), token: got.token, name: got.name || o.name, lead: got.lead ?? o.lead ?? null, idle_minutes: got.idle_minutes };
 	writeSecret(path, file);
 	const idle = got.idle_minutes ? ` It ends after ${got.idle_minutes} minutes unused, or when you release it.` : '';
 	const feed = `node ${JSON.stringify(resolve(o.script ?? process.argv[1] ?? 'feed.mjs'))}`;

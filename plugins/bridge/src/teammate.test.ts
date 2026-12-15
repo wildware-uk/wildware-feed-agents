@@ -1,8 +1,9 @@
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { addTeammate, claim, jsonArgs, mateCall, mateRelease, readMate, TeammateError } from './teammate';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mate } from './cli';
+import { addTeammate, claim, claimToFile, jsonArgs, mateCall, mateRelease, readMate, TeammateError } from './teammate';
 
 const URL_ = 'https://dashboard.example.com';
 const LEAD = 'lead-token-NOT-REAL';
@@ -112,5 +113,43 @@ describe('mate', () => {
 		expect(jsonArgs('{"body":"hi"}')).toEqual({ body: 'hi' });
 		expect(() => jsonArgs('[1]')).toThrow('one JSON object');
 		expect(() => jsonArgs('nope')).toThrow('not JSON');
+	});
+});
+
+describe('mate claim (a lead that called register_teammate itself)', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('swaps the code into a private file and prints only the path and brief', async () => {
+		const d = dashboard();
+		const home = dir();
+		const out = await claimToFile(`${URL_}/api/agent/teammates/claim`, CODE, { name: 'helper', script: '/x/feed.mjs' }, { HOME: home }, d);
+		const file = join(home, '.config', 'wildware-feed', 'teammates', 'helper.json');
+		expect(out).toContain(file);
+		expect(out).not.toContain(MATE);
+		expect(out).not.toContain(CODE);
+		expect(statSync(file).mode & 0o777).toBe(0o600);
+		// The claim_url the tool gave works as the address: the file keeps only the origin.
+		expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ url: URL_, token: MATE, lead: 'astra' });
+		expect(d.calls.map((c) => c.url)).toEqual([`${URL_}/api/agent/teammates/claim`]);
+	});
+
+	it('takes the code from stdin with "-", and needs a name, a code and an address', async () => {
+		const d = dashboard();
+		vi.stubGlobal('fetch', d.fetch);
+		const home = dir();
+		const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+		try {
+			expect(await mate('claim', ['helper', '-'], { url: URL_ }, { HOME: home }, '/x/feed.mjs', () => `${CODE}\n`)).toBe(0);
+			const printed = write.mock.calls.map((c) => String(c[0])).join('');
+			expect(printed).not.toContain(MATE);
+			expect(printed).not.toContain(CODE);
+			expect(readMate(join(home, '.config', 'wildware-feed', 'teammates', 'helper.json')).token).toBe(MATE);
+			expect(await mate('claim', ['helper'], { url: URL_ }, { HOME: home })).toBe(2);
+			expect(await mate('claim', ['helper', CODE], {}, { HOME: home })).toBe(2);
+			expect(await mate('claim', ['../evil', CODE], { url: URL_ }, { HOME: home })).toBe(1);
+			expect(await mate('claim', ['helper', CODE], { url: 'http://dashboard.example.com' }, { HOME: home })).toBe(1);
+		} finally {
+			write.mockRestore();
+		}
 	});
 });

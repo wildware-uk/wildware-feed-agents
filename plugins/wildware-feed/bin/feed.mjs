@@ -2485,9 +2485,14 @@ async function addTeammate(lead, o, env, io = {}) {
   const registered = await callTool(lead, "register_teammate", args2, io);
   const code = registered.claim_code;
   if (typeof code !== "string" || !code) throw new TeammateError("the dashboard gave no claim code");
-  const got = await claim(lead.url, code, io);
+  return claimToFile(lead.url, code, { name: o.name, lead: lead.agent, to: o.to, script: o.script }, env, io);
+}
+async function claimToFile(url, code, o, env, io = {}) {
+  if (!NAME.test(o.name)) throw new TeammateError("a teammate name is letters, digits, dots, dashes and underscores (up to 64)");
+  if (!safeTransport(url)) throw new TeammateError("the dashboard address must be https (or a private network)");
+  const got = await claim(url, code.trim(), io);
   const path = resolve3(o.to ?? join7(matesDir(env), `${o.name}.json`));
-  const file = { url: lead.url, token: got.token, name: got.name || o.name, lead: got.lead ?? lead.agent, idle_minutes: got.idle_minutes };
+  const file = { url: origin(url), token: got.token, name: got.name || o.name, lead: got.lead ?? o.lead ?? null, idle_minutes: got.idle_minutes };
   writeSecret(path, file);
   const idle = got.idle_minutes ? ` It ends after ${got.idle_minutes} minutes unused, or when you release it.` : "";
   const feed = `node ${JSON.stringify(resolve3(o.script ?? process.argv[1] ?? "feed.mjs"))}`;
@@ -2666,16 +2671,31 @@ async function teammate(sub, name, flags, env, lead, script) {
     return 1;
   }
 }
-var MATE_USAGE = "Usage: mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate release; each with --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
+var MATE_USAGE = "Usage: mate claim <name> <code|-> --url <dashboard> [--to <file>] | mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate release; call, wait and release take --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
 function mateFile(flags, env) {
   const file = flags["token-file"]?.trim() || env.WILDWARE_FEED_TEAMMATE_FILE?.trim();
   if (file) return file;
   const name = flags.name?.trim();
   return name ? join8(matesDir(env), `${name}.json`) : null;
 }
-async function mate(sub, rest, flags, env) {
+async function mate(sub, rest, flags, env, script, stdin = () => readFileSync7(0, "utf8")) {
   const say = (text) => process.stdout.write(`${text}
 `);
+  if (sub === "claim") {
+    const url = flags.url?.trim() || env.AGENT_DASHBOARD_URL?.trim() || env.DASHBOARD_URL?.trim();
+    if (!rest[0] || !rest[1] || !url) {
+      say(MATE_USAGE);
+      return 2;
+    }
+    try {
+      const code = rest[1] === "-" ? stdin().trim() : rest[1];
+      say(await claimToFile(url, code, { name: rest[0], to: flags.to, script }, env));
+      return 0;
+    } catch (e) {
+      say(`mate claim: ${e instanceof Error ? e.message : "failed"}`);
+      return 1;
+    }
+  }
   const file = mateFile(flags, env);
   if (!file || sub !== "call" && sub !== "wait" && sub !== "release" || sub === "call" && !rest[0]) {
     say(MATE_USAGE);
@@ -2831,7 +2851,7 @@ async function run(argv, env = process.env, script = process.argv[1]) {
     }
   });
   const [command, sub] = positionals;
-  if (command === "mate") return mate(sub, positionals.slice(2), values, env);
+  if (command === "mate") return mate(sub, positionals.slice(2), values, env, script);
   if (command === "codex") {
     const thread = values.thread?.trim();
     const remote = values.remote?.trim() || void 0;
