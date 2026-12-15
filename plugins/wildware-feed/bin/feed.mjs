@@ -2443,7 +2443,8 @@ function readMate(path) {
     token: parsed.token.trim(),
     name: typeof parsed.name === "string" ? parsed.name : "",
     lead: typeof parsed.lead === "string" ? parsed.lead : null,
-    idle_minutes: typeof parsed.idle_minutes === "number" ? parsed.idle_minutes : null
+    idle_minutes: typeof parsed.idle_minutes === "number" ? parsed.idle_minutes : null,
+    ...typeof parsed.answers_since === "string" ? { answers_since: parsed.answers_since } : {}
   };
 }
 async function claim(url, code, io = {}) {
@@ -2511,6 +2512,14 @@ async function claimToFile(url, code, o, env, io = {}) {
 async function mateCall(path, tool2, args2, io = {}) {
   const mate2 = readMate(path);
   return callTool({ url: mate2.url, token: mate2.token, agent: mate2.name }, tool2, args2, io);
+}
+async function mateWait(path, args2, io = {}) {
+  const mate2 = readMate(path);
+  const result = await callTool({ url: mate2.url, token: mate2.token, agent: mate2.name }, "wait_for_messages", { ...args2, since: mate2.answers_since ?? "0" }, io);
+  if (typeof result.since === "string" && result.since !== mate2.answers_since) {
+    writeSecret(path, { ...JSON.parse(readFileSync6(path, "utf8")), answers_since: result.since });
+  }
+  return result;
 }
 async function mateRelease(path, io = {}) {
   const mate2 = readMate(path);
@@ -2709,7 +2718,7 @@ async function mate(sub, rest, flags, env, script, stdin = () => readFileSync7(0
       const args2 = { timeout_seconds: Number.isFinite(timeout) ? Math.min(25, Math.max(1, Math.round(timeout))) : 25 };
       if (flags.brief) args2.brief = true;
       if (flags["only-mine"]) args2.only_mine = true;
-      say(JSON.stringify(await mateCall(file, "wait_for_messages", args2)));
+      say(JSON.stringify(await mateWait(file, args2)));
     } else {
       say(await mateRelease(file));
     }

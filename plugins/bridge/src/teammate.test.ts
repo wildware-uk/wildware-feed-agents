@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mate } from './cli';
-import { addTeammate, claim, claimToFile, jsonArgs, mateCall, mateRelease, readMate, TeammateError } from './teammate';
+import { addTeammate, claim, claimToFile, jsonArgs, mateWait, mateCall, mateRelease, readMate, TeammateError } from './teammate';
 
 const URL_ = 'https://dashboard.example.com';
 const LEAD = 'lead-token-NOT-REAL';
@@ -30,6 +30,7 @@ function dashboard(opts: { claimStatus?: number; released?: boolean } = {}) {
 		if (url === `${URL_}/mcp`) {
 			const { name, arguments: args } = body.params;
 			if (opts.released && headers.get('authorization') === `Bearer ${MATE}`) return new Response('{}', { status: 401 });
+			if (name === 'wait_for_messages' && 'since' in args) return new Response(JSON.stringify({ result: { structuredContent: { answers: [], since: `after-${calls.length}` } } }));
 			if (name === 'register_teammate') return new Response(JSON.stringify({ result: { structuredContent: { teammate: { name: args.name }, claim_code: CODE } } }));
 			return new Response(JSON.stringify({ result: { structuredContent: { tool: name, args } } }));
 		}
@@ -151,5 +152,24 @@ describe('mate claim (a lead that called register_teammate itself)', () => {
 		} finally {
 			write.mockRestore();
 		}
+	});
+});
+
+describe('mate wait', () => {
+	it('keeps its cursor in the token file, so an answer between two waits is not lost', async () => {
+		const d = dashboard();
+		const home = dir();
+		await addTeammate(lead, { name: 'helper' }, { HOME: home }, d);
+		const file = join(home, '.config', 'wildware-feed', 'teammates', 'helper.json');
+		await mateWait(file, { timeout_seconds: 1 }, d);
+		await mateWait(file, { timeout_seconds: 1 }, d);
+		const waits = d.calls.filter((c) => (c.body.params as { name?: string } | undefined)?.name === 'wait_for_messages');
+		// The first wait starts from the beginning; the next goes on from what the first returned.
+		expect((waits[0].body.params as { arguments: { since: string } }).arguments.since).toBe('0');
+		expect((waits[1].body.params as { arguments: { since: string } }).arguments.since).toBe('after-3');
+		const saved = JSON.parse(readFileSync(file, 'utf8'));
+		expect(saved).toMatchObject({ token: MATE, name: 'helper', answers_since: 'after-4' });
+		expect(statSync(file).mode & 0o777).toBe(0o600);
+		expect(waits.every((c) => c.auth === `Bearer ${MATE}`)).toBe(true);
 	});
 });

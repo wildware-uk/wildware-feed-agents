@@ -20,7 +20,15 @@ import { callTool, DashboardError, type Dashboard, type Io } from './prompts';
 import { safeTransport, writeSecret } from './store';
 
 /** What a teammate's token file holds. */
-export type MateFile = { url: string; token: string; name: string; lead: string | null; idle_minutes: number | null };
+export type MateFile = {
+	url: string;
+	token: string;
+	name: string;
+	lead: string | null;
+	idle_minutes: number | null;
+	/** Where `mate wait` goes on from: the "since" its last wait_for_messages returned. */
+	answers_since?: string;
+};
 
 /** A name the server takes, and a safe file name: letters, digits, dot, dash, underscore. */
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -48,7 +56,8 @@ export function readMate(path: string): MateFile {
 		token: parsed.token.trim(),
 		name: typeof parsed.name === 'string' ? parsed.name : '',
 		lead: typeof parsed.lead === 'string' ? parsed.lead : null,
-		idle_minutes: typeof parsed.idle_minutes === 'number' ? parsed.idle_minutes : null
+		idle_minutes: typeof parsed.idle_minutes === 'number' ? parsed.idle_minutes : null,
+		...(typeof parsed.answers_since === 'string' ? { answers_since: parsed.answers_since } : {})
 	};
 }
 
@@ -135,6 +144,21 @@ export async function claimToFile(url: string, code: string, o: ClaimOptions, en
 export async function mateCall(path: string, tool: string, args: Record<string, unknown>, io: Io = {}): Promise<Record<string, unknown>> {
 	const mate = readMate(path);
 	return callTool({ url: mate.url, token: mate.token, agent: mate.name }, tool, args, io);
+}
+
+/**
+ * `mate wait`: wait_for_messages from where the last wait left off, so an answer to one of the
+ * helper's own requests that settled between two waits is still reported. The cursor lives in the
+ * token file; the first wait starts from the beginning (a new teammate has no old answers).
+ */
+export async function mateWait(path: string, args: Record<string, unknown>, io: Io = {}): Promise<Record<string, unknown>> {
+	const mate = readMate(path);
+	const result = await callTool({ url: mate.url, token: mate.token, agent: mate.name }, 'wait_for_messages', { ...args, since: mate.answers_since ?? '0' }, io);
+	if (typeof result.since === 'string' && result.since !== mate.answers_since) {
+		// Read again: keep everything else in the file as it is now.
+		writeSecret(path, { ...JSON.parse(readFileSync(path, 'utf8')), answers_since: result.since });
+	}
+	return result;
 }
 
 /** Ends the teammate's own token and deletes its file. */

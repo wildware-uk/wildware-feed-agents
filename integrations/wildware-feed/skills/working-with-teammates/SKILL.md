@@ -58,7 +58,9 @@ Your brief gives you three commands with `--token-file`. They are your dashboard
   lead's.
 - `mate wait` waits up to 25 seconds for a message to you, or an answer to your own
   `request_input`, and prints it (or `timed_out`). Run it between steps, and in a loop while you
-  wait for an answer. Add `--brief` for short lines.
+  wait for an answer. Add `--brief` for short lines. It keeps its place in your token file (the
+  `since` each wait returns), so an answer that came while you weren't waiting still shows up on
+  your next `mate wait`. Calling `wait_for_messages` yourself? Pass back the `since` it returned.
 - After `mate call request_input …`, loop on `mate wait` until its `answers` list (or its hint)
   names your request_id, then read the answer with
   `mate call get_messages '{"request_id":"…"}'`. Don't use `await_request`: it no longer waits.

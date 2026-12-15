@@ -37,7 +37,7 @@ import { homedir } from 'node:os';
 import { getSecret, putSecret, SecretError } from './secret';
 import { watch } from './follow';
 import { callTool, permissionPrompt, promptsOn, reportRefusals, type Dashboard, type HookInput } from './prompts';
-import { addTeammate, claimToFile, jsonArgs, matesDir, mateCall, mateRelease } from './teammate';
+import { addTeammate, claimToFile, jsonArgs, matesDir, mateCall, mateRelease, mateWait } from './teammate';
 
 /**
  * What the hook saves for the monitor. No token: that is in the store.
@@ -300,7 +300,7 @@ export async function mate(
 			const args: Record<string, unknown> = { timeout_seconds: Number.isFinite(timeout) ? Math.min(25, Math.max(1, Math.round(timeout))) : 25 };
 			if (flags.brief) args.brief = true;
 			if (flags['only-mine']) args.only_mine = true;
-			say(JSON.stringify(await mateCall(file, 'wait_for_messages', args)));
+			say(JSON.stringify(await mateWait(file, args)));
 		} else {
 			say(await mateRelease(file));
 		}
