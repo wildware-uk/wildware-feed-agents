@@ -151,3 +151,18 @@ codex mcp list    # agent-dashboard  https://dashboard.example.com/mcp  AGENT_DA
 
 Then ask Codex to "post a test update to the dashboard". It should appear in the app within a
 second.
+
+## Helpers with their own names (teammates)
+
+Connect one Codex session per machine. When it starts sub-agents, it can give each one a
+short-lived name of its own on the dashboard, so the owner sees who did what and each helper
+hears only its own threads:
+
+```sh
+node plugins/wildware-feed/bin/feed.mjs teammate add helper-1 --about "writes the tests"
+```
+
+It saves the helper's token to `~/.config/wildware-feed/teammates/helper-1.json` (only you can
+read it) and prints the lines to put in the helper's brief. The helper runs tools with
+`feed.mjs mate call`, waits for messages with `feed.mjs mate wait`, and ends with
+`feed.mjs mate release`. The skill `working-with-teammates` has the details.

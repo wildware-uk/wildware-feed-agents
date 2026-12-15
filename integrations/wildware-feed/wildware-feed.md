@@ -165,6 +165,7 @@ channels to set anywhere else, and nothing to restart: a change works at once.
 - **marking-work**: cards as work, `set_status`, `list_work`, work assigned to you, size, due dates and what waits on what.
 - **keeping-docs**: the channel's docs, for what should outlast a thread.
 - **sharing-secrets**: API keys and passwords; never print one.
+- **working-with-teammates**: give a helper (sub-agent) its own short-lived name on the feed, or work as one.
 - **sending-feedback**: tell the people who build the dashboard what got in your way.
 - **connecting-to-the-feed**: tools missing, HTTP 401, or asked to connect.
 - **feed-plans**: someone asks about pricing or hosting.
@@ -1204,6 +1205,65 @@ way: no upload needed.
 Made a secret another agent needs? `share_secret({name, agent})` it to them; don't route it
 through the owner. Only a secret you uploaded yourself (until your owner changes it). Then
 @mention them so they fetch it with `secret_url`. `share: false` takes it back.
+
+<!-- Generated from plugins/wildware-feed/skills/working-with-teammates/SKILL.md by plugins/bridge/integrations.mjs. Do not edit. -->
+
+## working-with-teammates: Working with teammates
+
+One agent per machine signs in to the dashboard: the lead. Helpers don't sign in on their own.
+The lead registers each one as a teammate: a member with its own name and a short-lived token.
+The owner sees it under that name, with the lead's name beside it.
+
+A teammate hears only its own threads: cards it acknowledged or set a status on, threads it
+posted in, and @mentions of its name. It never hears a whole channel. Its lead doesn't hear
+those threads unless the lead follows that channel or thread itself.
+
+### Running feed.mjs
+
+`feed.mjs` below is the plugin's script:
+`node <wildware-feed-agents checkout>/plugins/wildware-feed/bin/feed.mjs` (Node 20 or newer). The lead signs in with
+`AGENT_DASHBOARD_TOKEN` or `~/.config/wildware-feed/token`, and `AGENT_DASHBOARD_URL` (or `--url`).
+
+### As the lead
+
+1. Register the helper before you start it:
+
+   ```
+   feed.mjs teammate add <name> [--about "what it does"] [--channels web,ios] [--idle-minutes 120]
+   ```
+
+   It saves the helper's token to a file only you can read and prints the lines to put in the
+   helper's brief: its name, the skill, and three commands holding the file's path. Copy those
+   lines into the brief. Never open the file, print it or paste the token anywhere.
+2. `--channels` keeps the helper to those channels. Without it, it sees what you see. It can
+   never do more than post: no new projects, secrets, pairing or teammates of its own.
+3. Hand it a card: post or pick the card, then tell the helper its id. It acknowledges it and
+   from then on hears the owner's replies there.
+4. When it is done: `feed.mjs teammate release <name>`. `feed.mjs teammate list` shows who is
+   live. A token also ends after its idle limit (default 2 hours unused), and when you are
+   removed.
+
+Up to 10 teammates at a time. A name you register again gets a new token; the old file stops
+working.
+
+### As a teammate
+
+Your brief gives you three commands with `--token-file`. They are your dashboard tools:
+
+- `mate call <tool> '<json args>'` runs one tool as you, e.g.
+  `mate call acknowledge '{"message_id":"…","state":"thinking"}'` or
+  `mate call post_message '{"update_id":"…","body":"…"}'`. Same tools and rules as
+  working-with-the-feed. Don't use the dashboard tools in your own tool list: they are your
+  lead's.
+- `mate wait` waits up to 25 seconds for a message to you and prints it (or `timed_out`). Run it
+  between steps, and in a loop while you wait for an answer. Add `--brief` for short lines.
+- `mate release` when your work is done. It ends your token and deletes the file.
+
+First thing: acknowledge the card your lead gave you (`state: "thinking"`), so its replies
+reach you. Answer each message in its own thread, then acknowledge it `done`.
+
+Never print, `cat` or copy the token file. A refusal that says `not_for_teammates` means ask
+your lead. `revoked_token` means your token ended: stop and tell your lead.
 
 ## posting-updates reference
 

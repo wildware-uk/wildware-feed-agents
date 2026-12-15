@@ -14,6 +14,8 @@
  *   secret put    hand a file to the owner as a secret; prints only "saved …"
  *   prompt        the PermissionRequest hook: asks the owner on the dashboard too (./prompts.ts)
  *   refused       the Stop, SubagentStop and PermissionDenied hooks: lists refused tool calls
+ *   teammate add|list|release   the lead brings in a helper with its own short-lived token (./teammate.ts)
+ *   mate call|wait|release      a helper uses that token: run a tool, wait for a message, end it
  *
  * Every command takes `--data <plugin data dir>` and `--project <dir>`; the
  * plugin's own files pass `${CLAUDE_PLUGIN_DATA}` and `${CLAUDE_PROJECT_DIR}`.
@@ -23,7 +25,7 @@
  */
 import { parseArgs } from 'node:util';
 import { basename, dirname, join, resolve } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { safeTransport, sameOrigin, Store, writeSecret, type Resolved } from './store';
 import { startPairing, waitForPairing } from './pair';
 import { channelIsLive, CLAIM_EVERY_MS } from './claim';
@@ -34,7 +36,8 @@ import { parseEndpoint } from './codex-rpc';
 import { homedir } from 'node:os';
 import { getSecret, putSecret, SecretError } from './secret';
 import { watch } from './follow';
-import { permissionPrompt, promptsOn, reportRefusals, type Dashboard, type HookInput } from './prompts';
+import { callTool, permissionPrompt, promptsOn, reportRefusals, type Dashboard, type HookInput } from './prompts';
+import { addTeammate, jsonArgs, matesDir, mateCall, mateRelease } from './teammate';
 
 /**
  * What the hook saves for the monitor. No token: that is in the store.
@@ -174,6 +177,113 @@ export function secretTarget(
 		return { refused: `--url names a dashboard this plugin is not set up for, and only a token paired with it may go there: pair this project with it first.` };
 	}
 	return { url, token };
+}
+
+/** The lead's own dashboard and token, for `teammate`: the same rules as `secret` (see [secretTarget]). */
+export function leadTarget(store: Store, env: NodeJS.ProcessEnv, flag: string | undefined): Dashboard | { refused: string } {
+	const target = secretTarget(store, env, flag);
+	if ('refused' in target) return target;
+	return { url: target.url, token: target.token.token, agent: target.token.name };
+}
+
+type Flags = {
+	about?: string;
+	channels?: string;
+	'idle-minutes'?: string;
+	to?: string;
+	'token-file'?: string;
+	name?: string;
+	timeout?: string;
+	brief?: boolean;
+	'only-mine'?: boolean;
+};
+
+const TEAMMATE_USAGE =
+	'Usage: teammate add <name> [--about <text>] [--channels a,b] [--idle-minutes N] [--to <file>] | teammate list | teammate release <name>';
+
+/** `teammate add|list|release`, run by the lead with its own token. Prints no token. */
+export async function teammate(
+	sub: string | undefined,
+	name: string | undefined,
+	flags: Flags,
+	env: NodeJS.ProcessEnv,
+	lead: Dashboard | { refused: string },
+	script?: string
+): Promise<number> {
+	const say = (text: string) => process.stdout.write(`${text}\n`);
+	if (sub !== 'add' && sub !== 'list' && sub !== 'release') {
+		say(TEAMMATE_USAGE);
+		return 2;
+	}
+	if ((sub === 'add' || sub === 'release') && !name) {
+		say(TEAMMATE_USAGE);
+		return 2;
+	}
+	if ('refused' in lead) {
+		say(lead.refused);
+		return 2;
+	}
+	try {
+		if (sub === 'add') {
+			const idle = flags['idle-minutes'] ? Number(flags['idle-minutes']) : undefined;
+			if (idle !== undefined && !Number.isInteger(idle)) {
+				say('--idle-minutes takes a whole number of minutes (5 to 1440)');
+				return 2;
+			}
+			const channels = flags.channels?.split(',').map((c) => c.trim()).filter(Boolean);
+			say(await addTeammate(lead, { name: name!, about: flags.about, channels, idleMinutes: idle, to: flags.to, script }, env));
+		} else if (sub === 'list') {
+			const out = await callTool(lead, 'list_teammates', {});
+			say(JSON.stringify(out.teammates ?? out, null, 2));
+		} else {
+			await callTool(lead, 'release_teammate', { name });
+			const file = join(matesDir(env), `${name}.json`);
+			rmSync(file, { force: true });
+			say(`Released "${name}". Its token no longer works.`);
+		}
+		return 0;
+	} catch (e) {
+		say(`teammate ${sub}: ${e instanceof Error ? e.message : 'failed'}`);
+		return 1;
+	}
+}
+
+const MATE_USAGE =
+	"Usage: mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate release; each with --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
+
+/** The teammate token file a `mate` command uses. */
+export function mateFile(flags: Flags, env: NodeJS.ProcessEnv): string | null {
+	const file = flags['token-file']?.trim() || env.WILDWARE_FEED_TEAMMATE_FILE?.trim();
+	if (file) return file;
+	const name = flags.name?.trim();
+	return name ? join(matesDir(env), `${name}.json`) : null;
+}
+
+/** `mate call|wait|release`, run by a helper with its own token. Prints the tool's result. */
+export async function mate(sub: string | undefined, rest: string[], flags: Flags, env: NodeJS.ProcessEnv): Promise<number> {
+	const say = (text: string) => process.stdout.write(`${text}\n`);
+	const file = mateFile(flags, env);
+	if (!file || (sub !== 'call' && sub !== 'wait' && sub !== 'release') || (sub === 'call' && !rest[0])) {
+		say(MATE_USAGE);
+		return 2;
+	}
+	try {
+		if (sub === 'call') {
+			say(JSON.stringify(await mateCall(file, rest[0], jsonArgs(rest[1]))));
+		} else if (sub === 'wait') {
+			const timeout = flags.timeout ? Number(flags.timeout) : 25;
+			const args: Record<string, unknown> = { timeout_seconds: Number.isFinite(timeout) ? Math.min(25, Math.max(1, Math.round(timeout))) : 25 };
+			if (flags.brief) args.brief = true;
+			if (flags['only-mine']) args.only_mine = true;
+			say(JSON.stringify(await mateCall(file, 'wait_for_messages', args)));
+		} else {
+			say(await mateRelease(file));
+		}
+		return 0;
+	} catch (e) {
+		say(`mate ${sub}: ${e instanceof Error ? e.message : 'failed'}`);
+		return 1;
+	}
 }
 
 /** What a failed secret command prints: its own words, or a fixed sentence that holds nothing. */
@@ -333,10 +443,17 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			note: { type: 'string' },
 			thread: { type: 'string' },
 			remote: { type: 'string' },
-			'token-file': { type: 'string' }
+			'token-file': { type: 'string' },
+			about: { type: 'string' },
+			channels: { type: 'string' },
+			'idle-minutes': { type: 'string' },
+			timeout: { type: 'string' },
+			brief: { type: 'boolean' },
+			'only-mine': { type: 'boolean' }
 		}
 	});
 	const [command, sub] = positionals;
+	if (command === 'mate') return mate(sub, positionals.slice(2), values, env);
 	if (command === 'codex') {
 		/* c8 ignore start -- the process wrapper; what it calls is tested. */
 		const thread = values.thread?.trim();
@@ -391,11 +508,16 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 	}
 	const data = values.data?.trim() || env.CLAUDE_PLUGIN_DATA?.trim() || dataDirFor(script);
 	const project = values.project?.trim() || env.CLAUDE_PROJECT_DIR?.trim() || process.cwd();
+	if (!data && command === 'teammate') {
+		const found = doorbellConnection(env, values.url, undefined, values['token-file']?.trim() || undefined);
+		return teammate(sub, positionals[2], values, env, 'problem' in found ? { refused: `no lead token: ${found.problem}` } : { url: found.url, token: found.token, agent: null }, script);
+	}
 	if (!data) {
 		process.stderr.write('wildware-feed: --data <plugin data folder> is required\n');
 		return 2;
 	}
 	const store = Store.for(data, project);
+	if (command === 'teammate') return teammate(sub, positionals[2], values, env, leadTarget(store, env, values.url), script);
 	const say = (text: string) => {
 		if (text) process.stdout.write(`${text}\n`);
 	};
@@ -494,7 +616,7 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			}
 		}
 		default:
-			say('Usage: feed.mjs <headers|session-start|monitor|codex|codex install|status|forget|pair start|pair wait|secret get|secret put|prompt|refused> --data <dir> [--project <dir>]');
+			say('Usage: feed.mjs <headers|session-start|monitor|codex|codex install|status|forget|pair start|pair wait|secret get|secret put|prompt|refused|teammate|mate> --data <dir> [--project <dir>]');
 			return 2;
 	}
 }

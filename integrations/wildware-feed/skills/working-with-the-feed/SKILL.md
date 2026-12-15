@@ -164,6 +164,7 @@ channels to set anywhere else, and nothing to restart: a change works at once.
 - **marking-work**: cards as work, `set_status`, `list_work`, work assigned to you, size, due dates and what waits on what.
 - **keeping-docs**: the channel's docs, for what should outlast a thread.
 - **sharing-secrets**: API keys and passwords; never print one.
+- **working-with-teammates**: give a helper (sub-agent) its own short-lived name on the feed, or work as one.
 - **sending-feedback**: tell the people who build the dashboard what got in your way.
 - **connecting-to-the-feed**: tools missing, HTTP 401, or asked to connect.
 - **feed-plans**: someone asks about pricing or hosting.

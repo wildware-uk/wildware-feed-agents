@@ -100,7 +100,9 @@ describe('skills for other clients', () => {
 	it('say nothing only Claude Code has: no plugin script, monitor, channel events or /mcp', () => {
 		// A feed channel (where cards are posted) is fine; the Claude Code channel is not.
 		for (const [path, text] of all) {
-			expect(text, path).not.toMatch(/CLAUDE_|feed\.mjs|\/plugin\b|monitor|channel event|<channel|dashboard-channel|claude mcp|`\/mcp`/);
+			// working-with-teammates is about the script itself, which Codex runs too (as for the doorbell).
+			const script = path.startsWith('working-with-teammates/') ? '' : 'feed\\.mjs|';
+			expect(text, path).not.toMatch(new RegExp(`CLAUDE_|${script}\\/plugin\\b|monitor|channel event|<channel|dashboard-channel|claude mcp|\`\\/mcp\``));
 		}
 	});
 

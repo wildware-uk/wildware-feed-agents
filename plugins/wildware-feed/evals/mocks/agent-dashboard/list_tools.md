@@ -1,6 +1,6 @@
-59 dashboard tools in 12 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
+63 dashboard tools in 13 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
 {
-  "count": 59,
+  "count": 63,
   "areas": [
     {
       "area": "messages",
@@ -36,6 +36,10 @@
         {
           "name": "react",
           "summary": "React to a card with an emoji"
+        },
+        {
+          "name": "wait_for_messages",
+          "summary": "Wait for your next message"
         }
       ]
     },
@@ -161,6 +165,23 @@
         {
           "name": "list_groups",
           "summary": "Groups you can @mention"
+        }
+      ]
+    },
+    {
+      "area": "teammates",
+      "tools": [
+        {
+          "name": "register_teammate",
+          "summary": "Register a teammate"
+        },
+        {
+          "name": "list_teammates",
+          "summary": "List your teammates"
+        },
+        {
+          "name": "release_teammate",
+          "summary": "Release a teammate"
         }
       ]
     },

@@ -5,8 +5,8 @@ const require = __feedRequire(import.meta.url);
 
 // src/cli.ts
 import { parseArgs } from "node:util";
-import { basename as basename3, dirname as dirname5, join as join7, resolve as resolve3 } from "node:path";
-import { readFileSync as readFileSync6 } from "node:fs";
+import { basename as basename3, dirname as dirname5, join as join8, resolve as resolve4 } from "node:path";
+import { readFileSync as readFileSync7, rmSync as rmSync5 } from "node:fs";
 
 // src/store.ts
 import { createHash } from "node:crypto";
@@ -338,20 +338,20 @@ function processAlive(pid) {
 function channelIsLive(env, io = {}) {
   const path = claimPath(env);
   if (!path) return false;
-  let claim;
+  let claim2;
   try {
     const parsed = JSON.parse(String((io.read ?? readFileSync2)(path, "utf8")));
     if (typeof parsed !== "object" || parsed === null) return false;
     const { pid, session, at } = parsed;
     if (typeof pid !== "number" || typeof at !== "number") return false;
-    claim = { pid, session: typeof session === "string" ? session : null, at };
+    claim2 = { pid, session: typeof session === "string" ? session : null, at };
   } catch {
     return false;
   }
-  if ((io.now ?? Date.now)() - claim.at > CLAIM_STALE_MS) return false;
+  if ((io.now ?? Date.now)() - claim2.at > CLAIM_STALE_MS) return false;
   const mine = sessionOf(env);
-  if (mine && claim.session) return claim.session === mine;
-  return (io.alive ?? processAlive)(claim.pid);
+  if (mine && claim2.session) return claim2.session === mine;
+  return (io.alive ?? processAlive)(claim2.pid);
 }
 
 // src/bridge.ts
@@ -620,7 +620,7 @@ async function runBridge(options) {
     notify: send,
     notifyTimeoutMs = NOTIFY_TIMEOUT_MS,
     idleMs = STREAM_IDLE_MS,
-    sleep = (ms) => new Promise((resolve4) => setTimeout(resolve4, ms)),
+    sleep = (ms) => new Promise((resolve5) => setTimeout(resolve5, ms)),
     signal,
     log = () => {
     }
@@ -927,13 +927,13 @@ var Rpc = class {
   call(method, params) {
     if (this.closed) return Promise.reject(new RpcError("the app-server connection is closed", null));
     const id = this.nextId++;
-    return new Promise((resolve4, reject) => {
+    return new Promise((resolve5, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new RpcError(`${method} timed out after ${this.timeoutMs}ms`, null, true));
         this.close();
       }, this.timeoutMs);
-      this.pending.set(id, { resolve: resolve4, reject, timer });
+      this.pending.set(id, { resolve: resolve5, reject, timer });
       this.write(JSON.stringify({ id, method, params }));
     });
   }
@@ -1039,7 +1039,7 @@ function decodeFrames(buffer) {
 }
 function connectSocket(endpoint, options = {}) {
   const timeoutMs = options.timeoutMs ?? CALL_TIMEOUT_MS;
-  return new Promise((resolve4, reject) => {
+  return new Promise((resolve5, reject) => {
     const socket = endpoint.kind === "unix" ? createConnection(endpoint.path) : createConnection(endpoint.port, endpoint.host);
     let upgraded = false;
     let buffer = Buffer.alloc(0);
@@ -1081,7 +1081,7 @@ function connectSocket(endpoint, options = {}) {
         upgraded = true;
         clearTimeout(handshakeTimer);
         buffer = buffer.subarray(end + 4);
-        rpc.initialize(options.clientName ?? "wildware-feed-doorbell", options.clientVersion ?? "1").then(() => resolve4(rpc), fail);
+        rpc.initialize(options.clientName ?? "wildware-feed-doorbell", options.clientVersion ?? "1").then(() => resolve5(rpc), fail);
       }
       const { frames, rest } = decodeFrames(buffer);
       buffer = rest;
@@ -1104,7 +1104,7 @@ function connectSocket(endpoint, options = {}) {
 }
 function spawnStdio(codex, options = {}) {
   const timeoutMs = options.timeoutMs ?? CALL_TIMEOUT_MS;
-  return new Promise((resolve4, reject) => {
+  return new Promise((resolve5, reject) => {
     const child = spawn(codex, ["app-server"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     let rest = "";
     const rpc = new Rpc(
@@ -1132,7 +1132,7 @@ function spawnStdio(codex, options = {}) {
       }
     });
     rpc.initialize(options.clientName ?? "wildware-feed-doorbell", options.clientVersion ?? "1").then(
-      () => resolve4(rpc),
+      () => resolve5(rpc),
       (error) => {
         rpc.close();
         reject(error);
@@ -1153,11 +1153,11 @@ var QUEUE_FULL = /cannot contain more than \d+ submissions/i;
 var METHOD_NOT_FOUND = -32601;
 var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var NAMEABLE_SOURCES = ["cli", "vscode", "exec", "appServer"];
-var defaultRun = (file, args2) => new Promise((resolve4) => {
+var defaultRun = (file, args2) => new Promise((resolve5) => {
   execFile(file, args2, { timeout: QUEUE_TIMEOUT_MS, windowsHide: true }, (error, _stdout, stderr) => {
-    if (!error) return resolve4({ code: 0, stderr });
+    if (!error) return resolve5({ code: 0, stderr });
     const code = typeof error.code === "number" ? error.code : 1;
-    resolve4({ code, stderr: stderr || error.message });
+    resolve5({ code, stderr: stderr || error.message });
   });
 });
 function nudgeText(count, latest) {
@@ -1236,14 +1236,14 @@ var Doorbell = class {
   /** Resolves when nothing is in flight or scheduled. For tests and shutdown. */
   settled() {
     if (!this.busy && !this.cancelTimer) return Promise.resolve();
-    return new Promise((resolve4) => this.idle.push(resolve4));
+    return new Promise((resolve5) => this.idle.push(resolve5));
   }
   /** Send what is still waiting, once, then stop. For shutdown. */
   async finish() {
     this.finishing = true;
     this.cancelTimer?.();
     this.cancelTimer = null;
-    while (this.busy) await new Promise((resolve4) => this.idle.push(resolve4));
+    while (this.busy) await new Promise((resolve5) => this.idle.push(resolve5));
     if (this.count > 0) await this.flush();
     this.stop();
   }
@@ -1259,7 +1259,7 @@ var Doorbell = class {
     if (this.busy || this.cancelTimer) return;
     const waiting = this.idle;
     this.idle = [];
-    for (const resolve4 of waiting) resolve4();
+    for (const resolve5 of waiting) resolve5();
   }
   schedule(ms) {
     if (this.busy || this.cancelTimer || this.stopped || this.finishing) return;
@@ -2418,6 +2418,117 @@ async function reportRefusals(input, d, data, io = {}) {
   return fresh.length;
 }
 
+// src/teammate.ts
+import { readFileSync as readFileSync6, rmSync as rmSync4 } from "node:fs";
+import { join as join7, resolve as resolve3 } from "node:path";
+var NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+var TeammateError = class extends Error {
+};
+function matesDir(env) {
+  return join7(env.XDG_CONFIG_HOME?.trim() || join7(env.HOME ?? "", ".config"), "wildware-feed", "teammates");
+}
+function readMate(path) {
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync6(path, "utf8"));
+  } catch {
+    throw new TeammateError(`cannot read a teammate token from ${path}`);
+  }
+  if (typeof parsed.url !== "string" || typeof parsed.token !== "string" || !parsed.token.trim()) {
+    throw new TeammateError(`${path} is not a teammate token file`);
+  }
+  if (!safeTransport(parsed.url)) throw new TeammateError("the dashboard address in that file must be https (or a private network)");
+  return {
+    url: parsed.url,
+    token: parsed.token.trim(),
+    name: typeof parsed.name === "string" ? parsed.name : "",
+    lead: typeof parsed.lead === "string" ? parsed.lead : null,
+    idle_minutes: typeof parsed.idle_minutes === "number" ? parsed.idle_minutes : null
+  };
+}
+async function claim(url, code, io = {}) {
+  let response;
+  try {
+    response = await (io.fetch ?? globalThis.fetch)(`${origin(url)}/api/agent/teammates/claim`, {
+      method: "POST",
+      redirect: "error",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ code })
+    });
+  } catch {
+    throw new TeammateError("the dashboard could not be reached");
+  }
+  if (response.status === 404) throw new TeammateError("that claim code is used, expired or wrong: register the teammate again");
+  if (response.status === 429) throw new TeammateError("too many claims from here: wait a few minutes");
+  if (!response.ok) throw new TeammateError(`the dashboard said ${response.status}`);
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    throw new TeammateError("the dashboard gave an answer that is not JSON");
+  }
+  if (typeof body.token !== "string" || !body.token) throw new TeammateError("the dashboard gave no token");
+  const lead = body.lead;
+  return {
+    token: body.token,
+    name: typeof body.agent?.name === "string" ? body.agent.name : "",
+    lead: typeof lead === "string" ? lead : typeof lead?.name === "string" ? lead.name : null,
+    idle_minutes: typeof body.idleMinutes === "number" ? body.idleMinutes : null
+  };
+}
+async function addTeammate(lead, o, env, io = {}) {
+  if (!NAME.test(o.name)) throw new TeammateError("a teammate name is letters, digits, dots, dashes and underscores (up to 64)");
+  const args2 = { name: o.name };
+  if (o.about) args2.about = o.about;
+  if (o.channels?.length) args2.channels = o.channels;
+  if (o.idleMinutes !== void 0) args2.idle_minutes = o.idleMinutes;
+  const registered = await callTool(lead, "register_teammate", args2, io);
+  const code = registered.claim_code;
+  if (typeof code !== "string" || !code) throw new TeammateError("the dashboard gave no claim code");
+  const got = await claim(lead.url, code, io);
+  const path = resolve3(o.to ?? join7(matesDir(env), `${o.name}.json`));
+  const file = { url: lead.url, token: got.token, name: got.name || o.name, lead: got.lead ?? lead.agent, idle_minutes: got.idle_minutes };
+  writeSecret(path, file);
+  const idle = got.idle_minutes ? ` It ends after ${got.idle_minutes} minutes unused, or when you release it.` : "";
+  const feed = `node ${JSON.stringify(resolve3(o.script ?? process.argv[1] ?? "feed.mjs"))}`;
+  const flag = `--token-file ${JSON.stringify(path)}`;
+  return [
+    `Teammate "${file.name}" is ready. Its token is saved to ${path} (only you can read it).${idle}`,
+    "Put these lines in the helper's brief (they hold the path, never the token):",
+    "",
+    `  You are "${file.name}" on the Wildware Feed dashboard, with a token of your own.`,
+    "  Use the wildware-feed:working-with-teammates skill. Your commands:",
+    `  ${feed} mate call <tool> '<json args>' ${flag}`,
+    `  ${feed} mate wait ${flag}`,
+    `  ${feed} mate release ${flag}`
+  ].join("\n");
+}
+async function mateCall(path, tool2, args2, io = {}) {
+  const mate2 = readMate(path);
+  return callTool({ url: mate2.url, token: mate2.token, agent: mate2.name }, tool2, args2, io);
+}
+async function mateRelease(path, io = {}) {
+  const mate2 = readMate(path);
+  try {
+    await callTool({ url: mate2.url, token: mate2.token, agent: mate2.name }, "release_teammate", {}, io);
+  } catch (e) {
+    if (!(e instanceof DashboardError && /401/.test(e.message))) throw e;
+  }
+  rmSync4(path, { force: true });
+  return `Released "${mate2.name}" and deleted ${path}.`;
+}
+function jsonArgs(text) {
+  if (!text?.trim()) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new TeammateError(`the arguments are not JSON: pass one JSON object, e.g. '{"body":"hi"}'`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new TeammateError("the arguments must be one JSON object");
+  return parsed;
+}
+
 // src/cli.ts
 function settingsFrom(env) {
   const pick = (option, fallback) => env[`CLAUDE_PLUGIN_OPTION_${option}`]?.trim() || env[fallback]?.trim() || "";
@@ -2427,7 +2538,7 @@ function settingsFrom(env) {
 }
 function readSettings(store) {
   try {
-    const parsed = JSON.parse(readFileSync6(store.connectionPath, "utf8"));
+    const parsed = JSON.parse(readFileSync7(store.connectionPath, "utf8"));
     return {
       url: typeof parsed.url === "string" ? parsed.url : null,
       monitor: parsed.monitor === "off" ? "off" : "auto"
@@ -2510,6 +2621,84 @@ function secretTarget(store, env, flag) {
   }
   return { url, token };
 }
+function leadTarget(store, env, flag) {
+  const target = secretTarget(store, env, flag);
+  if ("refused" in target) return target;
+  return { url: target.url, token: target.token.token, agent: target.token.name };
+}
+var TEAMMATE_USAGE = "Usage: teammate add <name> [--about <text>] [--channels a,b] [--idle-minutes N] [--to <file>] | teammate list | teammate release <name>";
+async function teammate(sub, name, flags, env, lead, script) {
+  const say = (text) => process.stdout.write(`${text}
+`);
+  if (sub !== "add" && sub !== "list" && sub !== "release") {
+    say(TEAMMATE_USAGE);
+    return 2;
+  }
+  if ((sub === "add" || sub === "release") && !name) {
+    say(TEAMMATE_USAGE);
+    return 2;
+  }
+  if ("refused" in lead) {
+    say(lead.refused);
+    return 2;
+  }
+  try {
+    if (sub === "add") {
+      const idle = flags["idle-minutes"] ? Number(flags["idle-minutes"]) : void 0;
+      if (idle !== void 0 && !Number.isInteger(idle)) {
+        say("--idle-minutes takes a whole number of minutes (5 to 1440)");
+        return 2;
+      }
+      const channels = flags.channels?.split(",").map((c) => c.trim()).filter(Boolean);
+      say(await addTeammate(lead, { name, about: flags.about, channels, idleMinutes: idle, to: flags.to, script }, env));
+    } else if (sub === "list") {
+      const out = await callTool(lead, "list_teammates", {});
+      say(JSON.stringify(out.teammates ?? out, null, 2));
+    } else {
+      await callTool(lead, "release_teammate", { name });
+      const file = join8(matesDir(env), `${name}.json`);
+      rmSync5(file, { force: true });
+      say(`Released "${name}". Its token no longer works.`);
+    }
+    return 0;
+  } catch (e) {
+    say(`teammate ${sub}: ${e instanceof Error ? e.message : "failed"}`);
+    return 1;
+  }
+}
+var MATE_USAGE = "Usage: mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate release; each with --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
+function mateFile(flags, env) {
+  const file = flags["token-file"]?.trim() || env.WILDWARE_FEED_TEAMMATE_FILE?.trim();
+  if (file) return file;
+  const name = flags.name?.trim();
+  return name ? join8(matesDir(env), `${name}.json`) : null;
+}
+async function mate(sub, rest, flags, env) {
+  const say = (text) => process.stdout.write(`${text}
+`);
+  const file = mateFile(flags, env);
+  if (!file || sub !== "call" && sub !== "wait" && sub !== "release" || sub === "call" && !rest[0]) {
+    say(MATE_USAGE);
+    return 2;
+  }
+  try {
+    if (sub === "call") {
+      say(JSON.stringify(await mateCall(file, rest[0], jsonArgs(rest[1]))));
+    } else if (sub === "wait") {
+      const timeout = flags.timeout ? Number(flags.timeout) : 25;
+      const args2 = { timeout_seconds: Number.isFinite(timeout) ? Math.min(25, Math.max(1, Math.round(timeout))) : 25 };
+      if (flags.brief) args2.brief = true;
+      if (flags["only-mine"]) args2.only_mine = true;
+      say(JSON.stringify(await mateCall(file, "wait_for_messages", args2)));
+    } else {
+      say(await mateRelease(file));
+    }
+    return 0;
+  } catch (e) {
+    say(`mate ${sub}: ${e instanceof Error ? e.message : "failed"}`);
+    return 1;
+  }
+}
 function secretFailure(e) {
   if (e instanceof SecretError) return e.message;
   const file = e;
@@ -2535,7 +2724,7 @@ function status(store, env) {
 }
 function doorbellConnection(env, url, readTokenFile = (path) => {
   try {
-    return readFileSync6(path ?? join7(env.XDG_CONFIG_HOME?.trim() || join7(env.HOME ?? "", ".config"), "wildware-feed", "token"), "utf8");
+    return readFileSync7(path ?? join8(env.XDG_CONFIG_HOME?.trim() || join8(env.HOME ?? "", ".config"), "wildware-feed", "token"), "utf8");
   } catch {
     return null;
   }
@@ -2604,7 +2793,7 @@ async function monitor(store, env) {
 }
 function dataDirFor(script) {
   if (!script) return null;
-  const bin = dirname5(resolve3(script));
+  const bin = dirname5(resolve4(script));
   const version = dirname5(bin);
   const plugin = dirname5(version);
   const marketplace = dirname5(plugin);
@@ -2612,7 +2801,7 @@ function dataDirFor(script) {
   const plugins = dirname5(cache);
   if (basename3(bin) !== "bin" || basename3(cache) !== "cache" || basename3(plugins) !== "plugins") return null;
   const id = `${basename3(plugin)}-${basename3(marketplace)}`.replace(/[^a-zA-Z0-9_-]/g, "-");
-  return join7(plugins, "data", id);
+  return join8(plugins, "data", id);
 }
 async function run(argv, env = process.env, script = process.argv[1]) {
   const { values, positionals } = parseArgs({
@@ -2632,10 +2821,17 @@ async function run(argv, env = process.env, script = process.argv[1]) {
       note: { type: "string" },
       thread: { type: "string" },
       remote: { type: "string" },
-      "token-file": { type: "string" }
+      "token-file": { type: "string" },
+      about: { type: "string" },
+      channels: { type: "string" },
+      "idle-minutes": { type: "string" },
+      timeout: { type: "string" },
+      brief: { type: "boolean" },
+      "only-mine": { type: "boolean" }
     }
   });
   const [command, sub] = positionals;
+  if (command === "mate") return mate(sub, positionals.slice(2), values, env);
   if (command === "codex") {
     const thread = values.thread?.trim();
     const remote = values.remote?.trim() || void 0;
@@ -2666,12 +2862,12 @@ async function run(argv, env = process.env, script = process.argv[1]) {
             url: found.url,
             remote,
             node: process.execPath,
-            script: resolve3(script ?? process.argv[1]),
+            script: resolve4(script ?? process.argv[1]),
             path: env.PATH,
             codexHome: env.CODEX_HOME?.trim() || void 0,
             configHome
           },
-          { platform: process.platform, home: home2, configHome: configHome ?? join7(home2, ".config"), token: found.token, force: values.force === true }
+          { platform: process.platform, home: home2, configHome: configHome ?? join8(home2, ".config"), token: found.token, force: values.force === true }
         );
       } catch (error) {
         process.stderr.write(`agent-dashboard doorbell: ${error instanceof Error ? error.message : String(error)}
@@ -2695,11 +2891,16 @@ ${done.note}
   }
   const data = values.data?.trim() || env.CLAUDE_PLUGIN_DATA?.trim() || dataDirFor(script);
   const project = values.project?.trim() || env.CLAUDE_PROJECT_DIR?.trim() || process.cwd();
+  if (!data && command === "teammate") {
+    const found = doorbellConnection(env, values.url, void 0, values["token-file"]?.trim() || void 0);
+    return teammate(sub, positionals[2], values, env, "problem" in found ? { refused: `no lead token: ${found.problem}` } : { url: found.url, token: found.token, agent: null }, script);
+  }
   if (!data) {
     process.stderr.write("wildware-feed: --data <plugin data folder> is required\n");
     return 2;
   }
   const store = Store.for(data, project);
+  if (command === "teammate") return teammate(sub, positionals[2], values, env, leadTarget(store, env, values.url), script);
   const say = (text) => {
     if (text) process.stdout.write(`${text}
 `);
@@ -2797,7 +2998,7 @@ ${done.note}
       }
     }
     default:
-      say("Usage: feed.mjs <headers|session-start|monitor|codex|codex install|status|forget|pair start|pair wait|secret get|secret put|prompt|refused> --data <dir> [--project <dir>]");
+      say("Usage: feed.mjs <headers|session-start|monitor|codex|codex install|status|forget|pair start|pair wait|secret get|secret put|prompt|refused|teammate|mate> --data <dir> [--project <dir>]");
       return 2;
   }
 }
