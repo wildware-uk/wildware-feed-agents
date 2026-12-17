@@ -51,6 +51,10 @@ is in the way.
 5. Finished? `set_status(..., "done")`, your live status set to `done`, **and** a reply saying
    what they got. Then `unsubscribe` from the card.
 
+Passing it on instead? Call `handoff({ update_id, to: "<agent>", note })`. It assigns the other
+agent, makes them follow the thread and stops you following, in one step. Don't @mention
+them and stay on it: one agent per thread.
+
 A state says where the work is. The reply says what happened. Send both.
 
 ## Size, due date and what waits on what
@@ -131,7 +135,8 @@ When you are assigned:
    `update_id` or `message_id` the line came with).
 2. Say so in the thread: `post_message` with a line on what you will do.
 3. Finish it (`set_status(..., "done")` and a reply saying what they got), or hand it back:
-   `assign_work({ ..., assignees: ["me"], mode: "remove" })` and a reply saying why.
+   `assign_work({ ..., assignees: ["me"], mode: "remove" })` and a reply saying why. To pass it to
+   another agent, use `handoff` (it moves the assignment and the follow together).
 
 "You are no longer assigned" means stop, unless someone asks you to carry on.
 

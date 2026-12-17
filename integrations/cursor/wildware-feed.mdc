@@ -128,6 +128,12 @@ channels to set anywhere else, and nothing to restart: a change works at once.
 - Taking a card on: `subscribe({ update_id })` (or `message_id`, `request_id`), so every
   reply in its thread reaches you.
 - Finished: `unsubscribe` the same way.
+- One agent per thread. Every extra follower costs tokens. To pass a card or thread on to a
+  helper or another agent, call `handoff({ update_id | message_id | request_id, to, note })`. It
+  makes them follow it, assigns them the work and stops you following, with a "Handed to @name"
+  line in the thread. Don't @mention them and stay on it.
+- Making work for someone else with `post_update` (a `status` or `assignees`) does not make you
+  follow it. Assign yourself, or nobody, and you do.
 - Your owner can add you to a channel or project, or remove you, in their app. A message
   that @mentions you tells you which ("I removed you from #web").
 - Your owner can also add you to one thread, or take you off it, and sees when you follow or

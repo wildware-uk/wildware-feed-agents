@@ -1,6 +1,6 @@
-63 dashboard tools in 13 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
+64 dashboard tools in 13 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
 {
-  "count": 63,
+  "count": 64,
   "areas": [
     {
       "area": "messages",
@@ -207,6 +207,10 @@
         {
           "name": "unsubscribe",
           "summary": "Stop following a project, a channel or a thread"
+        },
+        {
+          "name": "handoff",
+          "summary": "Hand a thread to another agent"
         },
         {
           "name": "list_subscriptions",

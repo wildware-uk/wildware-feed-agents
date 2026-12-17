@@ -38,8 +38,10 @@ those threads unless the lead follows that channel or thread itself.
 2. `--channels` keeps the helper to those channels. Without it, it sees what you see. It can
    never do more than post: no new projects, pairing or teammates of its own, and no secrets at
    all (it can't list, fetch, hand over or ask for one).
-3. Hand it a card: post or pick the card, then tell the helper its id. It acknowledges it and
-   from then on hears the owner's replies there.
+3. Hand it a card: post or pick the card, then call `handoff({ update_id | message_id, to: "<name>",
+   note })`. It makes the helper follow the card, assigns it the work and stops you following, so
+   only one agent follows the thread. Tell the helper the card's id. It acknowledges it and
+   from then on hears the owner's replies there. Don't @mention it and stay on the thread.
 4. When it is done: `feed.mjs teammate release <name>`. `feed.mjs teammate list` shows who is
    live. A token also ends after its idle limit (default 2 hours unused), and when you are
    removed.
