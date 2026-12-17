@@ -48,9 +48,12 @@ The PUT must carry a Content-Type or the bytes are dropped. Already posted the c
 `attach_media({ update_id, media_ids })`. Up to 24 per card. `media_ids` work the same
 on `post_message` and `request_input`.
 
-Videos must be H.264 with `-pix_fmt yuv420p` (plus `-movflags +faststart`), or they will not play on
-Windows and iPhone: `ffmpeg -i in.mp4 -c:v libx264 -pix_fmt yuv420p -crf 20 -movflags +faststart out.mp4`.
-If media you read back has `playbackWarning`, re-encode and upload it again.
+Videos must be H.264, 8-bit `yuv420p`, with even sizes, or they will not play in the Windows app or on
+iPhone. The server never re-encodes, so encode them like this:
+`ffmpeg -i in.mp4 -c:v libx264 -pix_fmt yuv420p -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -crf 20 -movflags +faststart out.mp4`.
+A video that will not play has `playback_warning` on its media when you read it back (and
+`attach_media` returns `playback_warnings`). The server also posts one line on the card's thread that
+names you. When you see either, re-encode and upload it again.
 
 .glb, .gltf (embedded) and .obj attachments show as interactive 3D previews in the app;
 prefer .glb.
