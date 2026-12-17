@@ -48,6 +48,10 @@ The PUT must carry a Content-Type or the bytes are dropped. Already posted the c
 `attach_media({ update_id, media_ids })`. Up to 24 per card. `media_ids` work the same
 on `post_message` and `request_input`.
 
+Videos must be H.264 with `-pix_fmt yuv420p` (plus `-movflags +faststart`), or they will not play on
+Windows and iPhone: `ffmpeg -i in.mp4 -c:v libx264 -pix_fmt yuv420p -crf 20 -movflags +faststart out.mp4`.
+If media you read back has `playbackWarning`, re-encode and upload it again.
+
 .glb, .gltf (embedded) and .obj attachments show as interactive 3D previews in the app;
 prefer .glb.
 
