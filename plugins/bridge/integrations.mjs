@@ -78,7 +78,7 @@ const NEUTRAL_EDITS = {
 	'asking-the-owner': (t, w) => dropSection(t, '## With the Claude Code plugin: prompts reach the dashboard too', w),
 	'working-with-teammates': (t, w) =>
 		swap(
-			t,
+			dropSection(t, '## With a Monitor tool (Claude Code)', w),
 			'`node "${CLAUDE_PLUGIN_ROOT}/bin/feed.mjs" --data "${CLAUDE_PLUGIN_DATA}"`.',
 			'`node <wildware-feed-agents checkout>/plugins/wildware-feed/bin/feed.mjs` (Node 20 or newer). The lead signs in with\n`AGENT_DASHBOARD_TOKEN` or `~/.config/wildware-feed/token`, and `AGENT_DASHBOARD_URL` (or `--url`).',
 			w

@@ -1,9 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mate } from './cli';
-import { addTeammate, claim, claimToFile, jsonArgs, mateWait, mateCall, mateRelease, readMate, TeammateError } from './teammate';
+import { addTeammate, claim, claimToFile, jsonArgs, mateWait, mateMonitor, mateCall, mateRelease, readMate, TeammateError } from './teammate';
 
 const URL_ = 'https://dashboard.example.com';
 const LEAD = 'lead-token-NOT-REAL';
@@ -171,5 +171,98 @@ describe('mate wait', () => {
 		expect(saved).toMatchObject({ token: MATE, name: 'helper', answers_since: 'after-4' });
 		expect(statSync(file).mode & 0o777).toBe(0o600);
 		expect(waits.every((c) => c.auth === `Bearer ${MATE}`)).toBe(true);
+	});
+});
+
+describe('mate monitor', () => {
+	type Step = { status?: number; data?: Record<string, unknown> };
+	/** A dashboard whose wait_for_messages answers from a script; get_messages gives an answer's value. */
+	function scripted(steps: Step[]) {
+		const waits: Record<string, unknown>[] = [];
+		const fetch = (async (_url: string, init?: RequestInit) => {
+			const { name, arguments: args } = JSON.parse(String(init?.body)).params;
+			if (name === 'get_messages') return new Response(JSON.stringify({ result: { structuredContent: { thread: { card: { response: { value: 'Ship it' } } } } } }));
+			waits.push(args);
+			const step = steps.shift() ?? { data: { timed_out: true, messages: [], answers: [], since: 'end' } };
+			if (step.status) return new Response('{}', { status: step.status });
+			return new Response(JSON.stringify({ result: { structuredContent: step.data } }));
+		}) as typeof globalThis.fetch;
+		return { fetch, waits };
+	}
+	async function setup() {
+		const home = dir();
+		await addTeammate(lead, { name: 'helper' }, { HOME: home }, dashboard());
+		return join(home, '.config', 'wildware-feed', 'teammates', 'helper.json');
+	}
+	/** Runs the monitor for [loops] loops with no real waiting. */
+	async function run(steps: Step[], loops: number, file: string) {
+		const s = scripted(steps);
+		const lines: string[] = [];
+		const sleeps: number[] = [];
+		let n = 0;
+		let t = 0;
+		const code = await mateMonitor(file, {}, {
+			fetch: s.fetch,
+			write: (l) => lines.push(l),
+			sleep: async (ms) => void sleeps.push(ms),
+			stop: () => n++ >= loops,
+			now: () => (t += 10)
+		});
+		return { code, lines, sleeps, waits: s.waits };
+	}
+
+	it('prints one line per message and per answer, and nothing on a timeout', async () => {
+		const file = await setup();
+		const r = await run(
+			[
+				{ data: { timed_out: true, messages: [], answers: [], since: 's1' } },
+				{
+					data: {
+						timed_out: false,
+						messages: [{ id: 'm1', thread: { kind: 'update', id: 'u1' }, author_name: 'owner', text: 'hello\nthere ' + 'x'.repeat(400) }],
+						answers: [{ request_id: 'r1', state: 'answered' }],
+						since: 's2'
+					}
+				}
+			],
+			2,
+			file
+		);
+		expect(r.code).toBe(0);
+		expect(r.lines).toHaveLength(2);
+		expect(r.lines[0]).toMatch(/^message from=owner message_id=m1 update_id=u1: hello there x+…$/);
+		expect(r.lines[0]).not.toContain('\n');
+		expect(r.lines[1]).toBe('answer request_id=r1 state=answered value=Ship it');
+	});
+
+	it('goes on from the cursor each wait returned', async () => {
+		const file = await setup();
+		const r = await run([{ data: { timed_out: true, messages: [], answers: [], since: 's1' } }, { data: { timed_out: true, messages: [], answers: [], since: 's2' } }], 3, file);
+		expect(r.waits.map((w) => w.since)).toEqual(['0', 's1', 's2']);
+		expect(r.lines).toEqual([]);
+		expect(r.waits[0]).toMatchObject({ timeout_seconds: 25, brief: true });
+	});
+
+	it('exits 1 with one line when the token ended', async () => {
+		const file = await setup();
+		const r = await run([{ status: 401 }], 5, file);
+		expect(r.code).toBe(1);
+		expect(r.lines).toEqual(['mate monitor: your token ended: stop and tell your lead']);
+	});
+
+	it('exits 1 when the token file is gone', async () => {
+		const file = await setup();
+		rmSync(file);
+		const r = await run([], 5, file);
+		expect(r.code).toBe(1);
+		expect(r.lines[0]).toContain('your token ended');
+	});
+
+	it('retries quietly after a 500, backs off, then carries on', async () => {
+		const file = await setup();
+		const r = await run([{ status: 500 }, { status: 502 }, { data: { timed_out: false, messages: [{ id: 'm2', text: 'back' }], answers: [], since: 's9' } }], 3, file);
+		expect(r.code).toBe(0);
+		expect(r.sleeps.slice(0, 2)).toEqual([2000, 5000]);
+		expect(r.lines).toEqual(['message from=unknown message_id=m2: back']);
 	});
 });

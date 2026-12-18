@@ -15,7 +15,7 @@
  *   prompt        the PermissionRequest hook: asks the owner on the dashboard too (./prompts.ts)
  *   refused       the Stop, SubagentStop and PermissionDenied hooks: lists refused tool calls
  *   teammate add|list|release   the lead brings in a helper with its own short-lived token (./teammate.ts)
- *   mate claim|call|wait|release  claim a code into a token file; a helper uses that token: run a tool, wait, end it
+ *   mate claim|call|wait|monitor|release  claim a code into a token file; a helper uses that token: run a tool, wait, listen for ever, end it
  *
  * Every command takes `--data <plugin data dir>` and `--project <dir>`; the
  * plugin's own files pass `${CLAUDE_PLUGIN_DATA}` and `${CLAUDE_PROJECT_DIR}`.
@@ -37,7 +37,7 @@ import { homedir } from 'node:os';
 import { getSecret, putSecret, SecretError } from './secret';
 import { watch } from './follow';
 import { callTool, permissionPrompt, promptsOn, reportRefusals, type Dashboard, type HookInput } from './prompts';
-import { addTeammate, claimToFile, jsonArgs, matesDir, mateCall, mateRelease, mateWait } from './teammate';
+import { addTeammate, claimToFile, jsonArgs, matesDir, mateCall, mateMonitor, mateRelease, mateWait } from './teammate';
 
 /**
  * What the hook saves for the monitor. No token: that is in the store.
@@ -250,7 +250,7 @@ export async function teammate(
 }
 
 const MATE_USAGE =
-	"Usage: mate claim <name> <code|-> --url <dashboard> [--to <file>] | mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate release; call, wait and release take --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
+	"Usage: mate claim <name> <code|-> --url <dashboard> [--to <file>] | mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate monitor [--only-mine] | mate release; call, wait, monitor and release take --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
 
 /** The teammate token file a `mate` command uses. */
 export function mateFile(flags: Flags, env: NodeJS.ProcessEnv): string | null {
@@ -260,7 +260,7 @@ export function mateFile(flags: Flags, env: NodeJS.ProcessEnv): string | null {
 	return name ? join(matesDir(env), `${name}.json`) : null;
 }
 
-/** `mate call|wait|release`, run by a helper with its own token. Prints the tool's result. */
+/** `mate call|wait|monitor|release`, run by a helper with its own token. Prints the tool's result. */
 export async function mate(
 	sub: string | undefined,
 	rest: string[],
@@ -288,7 +288,7 @@ export async function mate(
 		}
 	}
 	const file = mateFile(flags, env);
-	if (!file || (sub !== 'call' && sub !== 'wait' && sub !== 'release') || (sub === 'call' && !rest[0])) {
+	if (!file || (sub !== 'call' && sub !== 'wait' && sub !== 'monitor' && sub !== 'release') || (sub === 'call' && !rest[0])) {
 		say(MATE_USAGE);
 		return 2;
 	}
@@ -301,6 +301,8 @@ export async function mate(
 			if (flags.brief) args.brief = true;
 			if (flags['only-mine']) args.only_mine = true;
 			say(JSON.stringify(await mateWait(file, args)));
+		} else if (sub === 'monitor') {
+			return await mateMonitor(file, { onlyMine: !!flags['only-mine'] });
 		} else {
 			say(await mateRelease(file));
 		}

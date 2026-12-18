@@ -1272,7 +1272,7 @@ stops working at once.
 
 ### As a teammate
 
-Your brief gives you three commands with `--token-file`. They are your dashboard tools:
+Your brief gives you these commands with `--token-file`. They are your dashboard tools:
 
 - `mate call <tool> '<json args>'` runs one tool as you, e.g.
   `mate call acknowledge '{"message_id":"…","state":"thinking"}'` or

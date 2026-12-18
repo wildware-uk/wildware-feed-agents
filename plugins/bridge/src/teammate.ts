@@ -8,6 +8,7 @@
  *   mate claim <name> <code> a lead that called register_teammate itself saves the helper's token
  *   mate call <tool> [json]  a helper runs one dashboard tool with its own token
  *   mate wait                a helper waits (up to 25 s) for a message to it
+ *   mate monitor             a helper listens for ever, one line per post or answer (for a Monitor tool)
  *   mate release             a helper ends its own token and deletes its file
  *
  * The token never reaches stdout: `teammate add` swaps the one-time claim code for it at once and
@@ -135,7 +136,8 @@ export async function claimToFile(url: string, code: string, o: ClaimOptions, en
 		`  You are "${file.name}" on the Wildware Feed dashboard, with a token of your own.`,
 		'  Use the wildware-feed:working-with-teammates skill. Your commands:',
 		`  ${feed} mate call <tool> '<json args>' ${flag}`,
-		`  ${feed} mate wait ${flag}`,
+		`  ${feed} mate monitor ${flag}   (first thing: start it in a Monitor, 30 min timeout, re-arm when it ends)`,
+		`  ${feed} mate wait ${flag}   (not at the same time as monitor: they share one cursor)`,
 		`  ${feed} mate release ${flag}`
 	].join('\n');
 }
@@ -159,6 +161,118 @@ export async function mateWait(path: string, args: Record<string, unknown>, io: 
 		writeSecret(path, { ...JSON.parse(readFileSync(path, 'utf8')), answers_since: result.since });
 	}
 	return result;
+}
+
+export type MonitorIo = Io & {
+	/** Pause between loops and retries. */
+	sleep?: (ms: number) => Promise<void>;
+	/** Where lines go: one call per line. */
+	write?: (line: string) => void;
+	/** Returns true to end the loop (tests). */
+	stop?: () => boolean;
+	/** Seconds each wait asks the server for (default 25). */
+	waitSeconds?: number;
+};
+
+const LINE_CAP = 300;
+const BACKOFF_MS = [2000, 5000, 15000, 30000];
+const MIN_GAP_MS = 1000;
+/** Retrying this long without a good answer earns one "reconnecting" line. */
+const RECONNECT_NOTICE_MS = 60_000;
+
+function oneLine(text: unknown): string {
+	const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+	if (flat.length <= LINE_CAP) return flat;
+	let cut = flat.slice(0, LINE_CAP);
+	if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);
+	return `${cut.trimEnd()}…`;
+}
+
+function str(v: unknown): string | undefined {
+	return typeof v === 'string' && v ? v : undefined;
+}
+
+/** One line for a message from wait_for_messages (brief form). */
+export function messageLine(m: Record<string, unknown>): string {
+	const thread = (m.thread ?? {}) as { kind?: unknown; id?: unknown };
+	const parts = ['message'];
+	parts.push(`from=${str(m.author_name) ?? str(m.author) ?? 'unknown'}`);
+	if (str(m.id)) parts.push(`message_id=${m.id}`);
+	const kind = str(thread.kind);
+	const tid = str(thread.id);
+	if (tid) parts.push(kind === 'task' ? `task_id=${tid}` : kind === 'update' ? `update_id=${tid}` : `thread=${kind ?? ''}:${tid}`);
+	if (str(m.update_id) && m.update_id !== tid) parts.push(`update_id=${m.update_id}`);
+	if (str(m.task_id) && m.task_id !== tid) parts.push(`task_id=${m.task_id}`);
+	if (str(m.channel)) parts.push(`channel=${m.channel}`);
+	return `${parts.join(' ')}: ${oneLine(m.text ?? m.body)}`;
+}
+
+/** One line for an answer, with its value when it can be read. */
+export function answerLine(requestId: string, state: string, value?: unknown): string {
+	const tail = value === undefined ? '' : ` value=${oneLine(typeof value === 'string' ? value : JSON.stringify(value))}`;
+	return `answer request_id=${requestId} state=${state}${tail}`;
+}
+
+function endedToken(e: unknown): boolean {
+	return e instanceof TeammateError || (e instanceof DashboardError && /\b401\b|revoked_token/.test(e.message));
+}
+
+/**
+ * `mate monitor`: loops mateWait for ever and prints one line per message or answer, nothing when a
+ * wait times out. Built for a Monitor tool. Returns 1 when the token ended (the only way out
+ * besides [io.stop]); network and server errors back off and retry.
+ */
+export async function mateMonitor(path: string, opts: { onlyMine?: boolean } = {}, io: MonitorIo = {}): Promise<number> {
+	const write = io.write ?? ((line: string) => void process.stdout.write(`${line}\n`));
+	const sleep = io.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+	const args: Record<string, unknown> = { timeout_seconds: io.waitSeconds ?? 25, brief: true };
+	if (opts.onlyMine) args.only_mine = true;
+	let failures = 0;
+	let failingSince = 0;
+	let noticed = false;
+	const now = io.now ?? Date.now;
+	while (!io.stop?.()) {
+		const started = now();
+		let result: Record<string, unknown>;
+		try {
+			result = await mateWait(path, args, io);
+		} catch (e) {
+			if (endedToken(e)) {
+				write('mate monitor: your token ended: stop and tell your lead');
+				return 1;
+			}
+			if (failures === 0) failingSince = now();
+			if (!noticed && now() - failingSince >= RECONNECT_NOTICE_MS) {
+				noticed = true;
+				write('mate monitor: the dashboard cannot be reached, still trying');
+			}
+			await sleep(BACKOFF_MS[Math.min(failures, BACKOFF_MS.length - 1)]);
+			failures++;
+			continue;
+		}
+		failures = 0;
+		noticed = false;
+		const messages = Array.isArray(result.messages) ? (result.messages as Record<string, unknown>[]) : [];
+		for (const m of messages) write(messageLine(m));
+		const answers = Array.isArray(result.answers) ? (result.answers as { request_id?: unknown; state?: unknown }[]) : [];
+		for (const a of answers) {
+			const id = str(a.request_id);
+			if (!id) continue;
+			let value: unknown;
+			try {
+				const mate = readMate(path);
+				const read = await callTool({ url: mate.url, token: mate.token, agent: mate.name }, 'get_messages', { request_id: id }, io);
+				value = ((read.thread as { card?: { response?: { value?: unknown } } } | undefined)?.card?.response ?? {}).value;
+			} catch {
+				// The line still names the request: the helper can read it itself.
+			}
+			write(answerLine(id, str(a.state) ?? 'unknown', value));
+		}
+		// A server that answers at once with nothing must not make a busy loop.
+		const spent = now() - started;
+		if (spent < MIN_GAP_MS) await sleep(MIN_GAP_MS - spent);
+	}
+	return 0;
 }
 
 /** Ends the teammate's own token and deletes its file. */

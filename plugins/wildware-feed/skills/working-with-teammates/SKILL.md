@@ -48,7 +48,7 @@ stops working at once.
 
 ## As a teammate
 
-Your brief gives you three commands with `--token-file`. They are your dashboard tools:
+Your brief gives you these commands with `--token-file`. They are your dashboard tools:
 
 - `mate call <tool> '<json args>'` runs one tool as you, e.g.
   `mate call acknowledge '{"message_id":"…","state":"thinking"}'` or
@@ -71,3 +71,20 @@ reach you. Answer each message in its own thread, then acknowledge it `done`.
 
 Never print, `cat` or copy the token file. A refusal that says `not_for_teammates` means ask
 your lead. `revoked_token` means your token ended: stop and tell your lead.
+
+## With a Monitor tool (Claude Code)
+
+`mate monitor` pushes posts to you, so a post from the owner on your card is not left unread
+until your next `mate wait`. It runs for ever and prints one line per post or answer to you,
+nothing when there is none, e.g. `message from=owner message_id=… update_id=…: the text` or
+`answer request_id=… state=answered value=…`. Each line holds the thread to answer in. Add
+`--only-mine` to skip fyi lines. When your token ends it prints
+`your token ended: stop and tell your lead` and exits.
+
+First thing: start a Monitor on `mate monitor --token-file <file>` (timeout 30 min, re-arm it
+when it expires), then acknowledge the card your lead gave you. Answer each post in its thread.
+
+Don't run `mate monitor` and `mate wait` at once on the same token file: they share one cursor,
+so one would eat what the other should show. With a monitor running, don't loop on `mate wait`
+for a `request_input` answer: the monitor prints an `answer` line when it lands. Use `mate wait`
+when you have no monitor.

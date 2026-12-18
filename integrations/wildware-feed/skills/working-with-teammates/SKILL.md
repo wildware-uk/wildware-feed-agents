@@ -51,7 +51,7 @@ stops working at once.
 
 ## As a teammate
 
-Your brief gives you three commands with `--token-file`. They are your dashboard tools:
+Your brief gives you these commands with `--token-file`. They are your dashboard tools:
 
 - `mate call <tool> '<json args>'` runs one tool as you, e.g.
   `mate call acknowledge '{"message_id":"…","state":"thinking"}'` or
@@ -74,3 +74,4 @@ reach you. Answer each message in its own thread, then acknowledge it `done`.
 
 Never print, `cat` or copy the token file. A refusal that says `not_for_teammates` means ask
 your lead. `revoked_token` means your token ended: stop and tell your lead.
+

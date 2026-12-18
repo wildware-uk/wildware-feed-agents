@@ -2505,7 +2505,8 @@ async function claimToFile(url, code, o, env, io = {}) {
     `  You are "${file.name}" on the Wildware Feed dashboard, with a token of your own.`,
     "  Use the wildware-feed:working-with-teammates skill. Your commands:",
     `  ${feed} mate call <tool> '<json args>' ${flag}`,
-    `  ${feed} mate wait ${flag}`,
+    `  ${feed} mate monitor ${flag}   (first thing: start it in a Monitor, 30 min timeout, re-arm when it ends)`,
+    `  ${feed} mate wait ${flag}   (not at the same time as monitor: they share one cursor)`,
     `  ${feed} mate release ${flag}`
   ].join("\n");
 }
@@ -2520,6 +2521,91 @@ async function mateWait(path, args2, io = {}) {
     writeSecret(path, { ...JSON.parse(readFileSync6(path, "utf8")), answers_since: result.since });
   }
   return result;
+}
+var LINE_CAP = 300;
+var BACKOFF_MS2 = [2e3, 5e3, 15e3, 3e4];
+var MIN_GAP_MS = 1e3;
+var RECONNECT_NOTICE_MS = 6e4;
+function oneLine2(text) {
+  const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (flat.length <= LINE_CAP) return flat;
+  let cut2 = flat.slice(0, LINE_CAP);
+  if (/[\ud800-\udbff]$/.test(cut2)) cut2 = cut2.slice(0, -1);
+  return `${cut2.trimEnd()}\u2026`;
+}
+function str2(v) {
+  return typeof v === "string" && v ? v : void 0;
+}
+function messageLine(m) {
+  const thread = m.thread ?? {};
+  const parts = ["message"];
+  parts.push(`from=${str2(m.author_name) ?? str2(m.author) ?? "unknown"}`);
+  if (str2(m.id)) parts.push(`message_id=${m.id}`);
+  const kind = str2(thread.kind);
+  const tid = str2(thread.id);
+  if (tid) parts.push(kind === "task" ? `task_id=${tid}` : kind === "update" ? `update_id=${tid}` : `thread=${kind ?? ""}:${tid}`);
+  if (str2(m.update_id) && m.update_id !== tid) parts.push(`update_id=${m.update_id}`);
+  if (str2(m.task_id) && m.task_id !== tid) parts.push(`task_id=${m.task_id}`);
+  if (str2(m.channel)) parts.push(`channel=${m.channel}`);
+  return `${parts.join(" ")}: ${oneLine2(m.text ?? m.body)}`;
+}
+function answerLine(requestId, state, value) {
+  const tail = value === void 0 ? "" : ` value=${oneLine2(typeof value === "string" ? value : JSON.stringify(value))}`;
+  return `answer request_id=${requestId} state=${state}${tail}`;
+}
+function endedToken(e) {
+  return e instanceof TeammateError || e instanceof DashboardError && /\b401\b|revoked_token/.test(e.message);
+}
+async function mateMonitor(path, opts = {}, io = {}) {
+  const write = io.write ?? ((line) => void process.stdout.write(`${line}
+`));
+  const sleep = io.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
+  const args2 = { timeout_seconds: io.waitSeconds ?? 25, brief: true };
+  if (opts.onlyMine) args2.only_mine = true;
+  let failures = 0;
+  let failingSince = 0;
+  let noticed = false;
+  const now = io.now ?? Date.now;
+  while (!io.stop?.()) {
+    const started = now();
+    let result;
+    try {
+      result = await mateWait(path, args2, io);
+    } catch (e) {
+      if (endedToken(e)) {
+        write("mate monitor: your token ended: stop and tell your lead");
+        return 1;
+      }
+      if (failures === 0) failingSince = now();
+      if (!noticed && now() - failingSince >= RECONNECT_NOTICE_MS) {
+        noticed = true;
+        write("mate monitor: the dashboard cannot be reached, still trying");
+      }
+      await sleep(BACKOFF_MS2[Math.min(failures, BACKOFF_MS2.length - 1)]);
+      failures++;
+      continue;
+    }
+    failures = 0;
+    noticed = false;
+    const messages = Array.isArray(result.messages) ? result.messages : [];
+    for (const m of messages) write(messageLine(m));
+    const answers = Array.isArray(result.answers) ? result.answers : [];
+    for (const a of answers) {
+      const id = str2(a.request_id);
+      if (!id) continue;
+      let value;
+      try {
+        const mate2 = readMate(path);
+        const read = await callTool({ url: mate2.url, token: mate2.token, agent: mate2.name }, "get_messages", { request_id: id }, io);
+        value = (read.thread?.card?.response ?? {}).value;
+      } catch {
+      }
+      write(answerLine(id, str2(a.state) ?? "unknown", value));
+    }
+    const spent = now() - started;
+    if (spent < MIN_GAP_MS) await sleep(MIN_GAP_MS - spent);
+  }
+  return 0;
 }
 async function mateRelease(path, io = {}) {
   const mate2 = readMate(path);
@@ -2680,7 +2766,7 @@ async function teammate(sub, name, flags, env, lead, script) {
     return 1;
   }
 }
-var MATE_USAGE = "Usage: mate claim <name> <code|-> --url <dashboard> [--to <file>] | mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate release; call, wait and release take --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
+var MATE_USAGE = "Usage: mate claim <name> <code|-> --url <dashboard> [--to <file>] | mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate monitor [--only-mine] | mate release; call, wait, monitor and release take --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
 function mateFile(flags, env) {
   const file = flags["token-file"]?.trim() || env.WILDWARE_FEED_TEAMMATE_FILE?.trim();
   if (file) return file;
@@ -2706,7 +2792,7 @@ async function mate(sub, rest, flags, env, script, stdin = () => readFileSync7(0
     }
   }
   const file = mateFile(flags, env);
-  if (!file || sub !== "call" && sub !== "wait" && sub !== "release" || sub === "call" && !rest[0]) {
+  if (!file || sub !== "call" && sub !== "wait" && sub !== "monitor" && sub !== "release" || sub === "call" && !rest[0]) {
     say(MATE_USAGE);
     return 2;
   }
@@ -2719,6 +2805,8 @@ async function mate(sub, rest, flags, env, script, stdin = () => readFileSync7(0
       if (flags.brief) args2.brief = true;
       if (flags["only-mine"]) args2.only_mine = true;
       say(JSON.stringify(await mateWait(file, args2)));
+    } else if (sub === "monitor") {
+      return await mateMonitor(file, { onlyMine: !!flags["only-mine"] });
     } else {
       say(await mateRelease(file));
     }
