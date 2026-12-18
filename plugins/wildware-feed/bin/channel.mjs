@@ -17655,7 +17655,7 @@ import { readFileSync as readFileSync3, rmSync as rmSync2 } from "node:fs";
 // src/store.ts
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync as mkdirSync2, readFileSync as readFileSync2, realpathSync, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { chmodSync, mkdirSync as mkdirSync2, readFileSync as readFileSync2, realpathSync, renameSync, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname, join as join2, resolve } from "node:path";
 function projectRoot(dir, git = gitCommonDir) {
   let real;
@@ -17807,9 +17807,16 @@ function readJson(path, valid) {
 }
 function writeSecret(path, value) {
   mkdirSync2(dirname(path), { recursive: true, mode: 448 });
-  writeFileSync2(path, `${JSON.stringify(value, null, "	")}
+  const temp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync2(temp, `${JSON.stringify(value, null, "	")}
 `, { mode: 384 });
-  chmodSync(path, 384);
+    chmodSync(temp, 384);
+    renameSync(temp, path);
+  } catch (e) {
+    rmSync(temp, { force: true });
+    throw e;
+  }
 }
 
 // src/pair.ts

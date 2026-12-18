@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mate } from './cli';
-import { addTeammate, claim, claimToFile, jsonArgs, mateWait, mateMonitor, mateCall, mateRelease, readMate, TeammateError } from './teammate';
+import { readdirSync } from 'node:fs';
+import { writeSecret } from './store';
+import { addTeammate, messageLine, claim, claimToFile, jsonArgs, mateWait, mateMonitor, mateCall, mateRelease, readMate, TeammateError } from './teammate';
 
 const URL_ = 'https://dashboard.example.com';
 const LEAD = 'lead-token-NOT-REAL';
@@ -230,7 +232,7 @@ describe('mate monitor', () => {
 		);
 		expect(r.code).toBe(0);
 		expect(r.lines).toHaveLength(2);
-		expect(r.lines[0]).toMatch(/^message from=owner message_id=m1 update_id=u1: hello there x+…$/);
+		expect(r.lines[0]).toMatch(/^message from=owner update_id=u1: hello there x+…$/);
 		expect(r.lines[0]).not.toContain('\n');
 		expect(r.lines[1]).toBe('answer request_id=r1 state=answered value=Ship it');
 	});
@@ -264,5 +266,70 @@ describe('mate monitor', () => {
 		expect(r.code).toBe(0);
 		expect(r.sleeps.slice(0, 2)).toEqual([2000, 5000]);
 		expect(r.lines).toEqual(['message from=unknown message_id=m2: back']);
+	});
+
+	it('exits 0 by itself after --for, the last wait cut short to end in time', async () => {
+		const file = await setup();
+		let t = 1_000_000;
+		const waits: Record<string, unknown>[] = [];
+		let signals = 0;
+		const fetch = (async (_u: string, init?: RequestInit) => {
+			if (init?.signal) signals++;
+			waits.push(JSON.parse(String(init?.body)).params.arguments);
+			t += 25_000;
+			return new Response(JSON.stringify({ result: { structuredContent: { timed_out: true, messages: [], answers: [], since: 's' } } }));
+		}) as typeof globalThis.fetch;
+		const code = await mateMonitor(file, { forMinutes: 1 }, { fetch, now: () => t, sleep: async () => {}, write: () => {} });
+		expect(code).toBe(0);
+		expect(waits.map((w) => w.timeout_seconds)).toEqual([25, 25, 10]);
+		expect(signals).toBe(3);
+	});
+
+	it('does not end on a token file caught half-written', async () => {
+		const file = await setup();
+		const good = readFileSync(file, 'utf8');
+		writeFileSync(file, '{"url": "http');
+		const s = scripted([{ data: { timed_out: false, messages: [{ id: 'm3', text: 'ok' }], answers: [], since: 's1' } }]);
+		const lines: string[] = [];
+		let n = 0;
+		const code = await mateMonitor(file, {}, { fetch: s.fetch, write: (l) => lines.push(l), sleep: async () => void writeFileSync(file, good), stop: () => n++ >= 2, now: () => (n += 0) + 1 });
+		expect(code).toBe(0);
+		expect(lines).toEqual(['message from=unknown message_id=m3: ok']);
+	});
+
+	it('retries when a wait fails to connect or times out', async () => {
+		const file = await setup();
+		const calls: number[] = [];
+		const fetch = (async () => {
+			calls.push(1);
+			if (calls.length === 1) throw new DOMException('timed out', 'TimeoutError');
+			return new Response(JSON.stringify({ result: { structuredContent: { timed_out: true, messages: [], answers: [], since: 's' } } }));
+		}) as typeof globalThis.fetch;
+		const sleeps: number[] = [];
+		let n = 0;
+		const code = await mateMonitor(file, {}, { fetch, write: () => {}, sleep: async (ms) => void sleeps.push(ms), stop: () => n++ >= 2 });
+		expect(code).toBe(0);
+		expect(sleeps[0]).toBe(2000);
+	});
+});
+
+describe('messageLine', () => {
+	it('names the argument a reply takes', () => {
+		expect(messageLine({ id: 'm', thread: { kind: 'request', id: 'r1' }, author_name: 'owner', role: 'human', text: 'x' })).toBe('message from=owner role=human request_id=r1: x');
+		expect(messageLine({ id: 'm', thread: { kind: 'message', id: 'm0' }, author: 'a', text: 'x' })).toBe('message from=a message_id=m0: x');
+		expect(messageLine({ id: 'm', thread: { kind: 'task', id: 't1' }, text: 'x' })).toBe('message from=unknown task_id=t1: x');
+		expect(messageLine({ id: 'm9', text: 'x' })).toBe('message from=unknown message_id=m9: x');
+	});
+});
+
+describe('writeSecret', () => {
+	it('replaces the file whole, keeps 0600 and leaves no temp file', () => {
+		const d = dir();
+		const f = join(d, 'sub', 'a.json');
+		writeSecret(f, { a: 1 });
+		writeSecret(f, { a: 2 });
+		expect(JSON.parse(readFileSync(f, 'utf8'))).toEqual({ a: 2 });
+		expect(statSync(f).mode & 0o777).toBe(0o600);
+		expect(readdirSync(join(d, 'sub'))).toEqual(['a.json']);
 	});
 });

@@ -86,4 +86,3 @@ way: no upload needed.
 Made a secret another agent needs? `share_secret({name, agent})` it to them; don't route it
 through the owner. Only a secret you uploaded yourself (until your owner changes it). Then
 @mention them so they fetch it with `secret_url`. `share: false` takes it back.
-

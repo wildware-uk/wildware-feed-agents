@@ -11,7 +11,7 @@ import { readFileSync as readFileSync7, rmSync as rmSync5 } from "node:fs";
 // src/store.ts
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 function projectRoot(dir, git = gitCommonDir) {
   let real;
@@ -163,9 +163,16 @@ function readJson(path, valid) {
 }
 function writeSecret(path, value) {
   mkdirSync(dirname(path), { recursive: true, mode: 448 });
-  writeFileSync(path, `${JSON.stringify(value, null, "	")}
+  const temp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temp, `${JSON.stringify(value, null, "	")}
 `, { mode: 384 });
-  chmodSync(path, 384);
+    chmodSync(temp, 384);
+    renameSync(temp, path);
+  } catch (e) {
+    rmSync(temp, { force: true });
+    throw e;
+  }
 }
 
 // src/pair.ts
@@ -1632,7 +1639,7 @@ function installDoorbell(service, options) {
 import { homedir as homedir3 } from "node:os";
 
 // src/secret.ts
-import { closeSync, constants, existsSync as existsSync2, fstatSync, lstatSync, openSync, readFileSync as readFileSync4, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { closeSync, constants, existsSync as existsSync2, fstatSync, lstatSync, openSync, readFileSync as readFileSync4, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { basename, dirname as dirname3, join as join5, resolve as resolve2 } from "node:path";
@@ -1709,7 +1716,7 @@ function writePrivate(path, bytes) {
   const temp = join5(dirname3(path), `.${basename(path)}.${randomBytes2(6).toString("hex")}.tmp`);
   try {
     writeFileSync4(temp, bytes, { mode: 384, flag: "wx" });
-    renameSync(temp, path);
+    renameSync2(temp, path);
   } catch (e) {
     rmSync2(temp, { force: true });
     throw e;
@@ -2419,7 +2426,7 @@ async function reportRefusals(input, d, data, io = {}) {
 }
 
 // src/teammate.ts
-import { readFileSync as readFileSync6, rmSync as rmSync4 } from "node:fs";
+import { existsSync as existsSync4, readFileSync as readFileSync6, rmSync as rmSync4 } from "node:fs";
 import { join as join7, resolve as resolve3 } from "node:path";
 var NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 var TeammateError = class extends Error {
@@ -2505,7 +2512,7 @@ async function claimToFile(url, code, o, env, io = {}) {
     `  You are "${file.name}" on the Wildware Feed dashboard, with a token of your own.`,
     "  Use the wildware-feed:working-with-teammates skill. Your commands:",
     `  ${feed} mate call <tool> '<json args>' ${flag}`,
-    `  ${feed} mate monitor ${flag}   (first thing: start it in a Monitor, 30 min timeout, re-arm when it ends)`,
+    `  ${feed} mate monitor ${flag}   (Claude Code: run it in a Monitor, 30 min timeout, start it again when it exits 0; other clients: loop on mate wait)`,
     `  ${feed} mate wait ${flag}   (not at the same time as monitor: they share one cursor)`,
     `  ${feed} mate release ${flag}`
   ].join("\n");
@@ -2514,9 +2521,9 @@ async function mateCall(path, tool2, args2, io = {}) {
   const mate2 = readMate(path);
   return callTool({ url: mate2.url, token: mate2.token, agent: mate2.name }, tool2, args2, io);
 }
-async function mateWait(path, args2, io = {}) {
+async function mateWait(path, args2, io = {}, signal) {
   const mate2 = readMate(path);
-  const result = await callTool({ url: mate2.url, token: mate2.token, agent: mate2.name }, "wait_for_messages", { ...args2, since: mate2.answers_since ?? "0" }, io);
+  const result = await callTool({ url: mate2.url, token: mate2.token, agent: mate2.name }, "wait_for_messages", { ...args2, since: mate2.answers_since ?? "0" }, io, signal);
   if (typeof result.since === "string" && result.since !== mate2.answers_since) {
     writeSecret(path, { ...JSON.parse(readFileSync6(path, "utf8")), answers_since: result.since });
   }
@@ -2540,12 +2547,12 @@ function messageLine(m) {
   const thread = m.thread ?? {};
   const parts = ["message"];
   parts.push(`from=${str2(m.author_name) ?? str2(m.author) ?? "unknown"}`);
-  if (str2(m.id)) parts.push(`message_id=${m.id}`);
+  if (str2(m.role)) parts.push(`role=${m.role}`);
   const kind = str2(thread.kind);
   const tid = str2(thread.id);
-  if (tid) parts.push(kind === "task" ? `task_id=${tid}` : kind === "update" ? `update_id=${tid}` : `thread=${kind ?? ""}:${tid}`);
-  if (str2(m.update_id) && m.update_id !== tid) parts.push(`update_id=${m.update_id}`);
-  if (str2(m.task_id) && m.task_id !== tid) parts.push(`task_id=${m.task_id}`);
+  const arg = kind === "request" ? "request_id" : kind === "message" ? "message_id" : kind === "update" ? "update_id" : kind === "task" ? "task_id" : void 0;
+  if (tid && arg) parts.push(`${arg}=${tid}`);
+  else if (str2(m.id)) parts.push(`message_id=${m.id}`);
   if (str2(m.channel)) parts.push(`channel=${m.channel}`);
   return `${parts.join(" ")}: ${oneLine2(m.text ?? m.body)}`;
 }
@@ -2553,26 +2560,32 @@ function answerLine(requestId, state, value) {
   const tail = value === void 0 ? "" : ` value=${oneLine2(typeof value === "string" ? value : JSON.stringify(value))}`;
   return `answer request_id=${requestId} state=${state}${tail}`;
 }
-function endedToken(e) {
-  return e instanceof TeammateError || e instanceof DashboardError && /\b401\b|revoked_token/.test(e.message);
+function endedToken(e, path) {
+  if (e instanceof DashboardError) return /\b401\b|revoked_token/.test(e.message);
+  return e instanceof TeammateError && !existsSync4(path);
 }
 async function mateMonitor(path, opts = {}, io = {}) {
   const write = io.write ?? ((line) => void process.stdout.write(`${line}
 `));
   const sleep = io.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
-  const args2 = { timeout_seconds: io.waitSeconds ?? 25, brief: true };
+  const waitSeconds = io.waitSeconds ?? 25;
+  const args2 = { brief: true };
   if (opts.onlyMine) args2.only_mine = true;
   let failures = 0;
   let failingSince = 0;
   let noticed = false;
   const now = io.now ?? Date.now;
+  const deadline = now() + (opts.forMinutes ?? 29) * 6e4;
   while (!io.stop?.()) {
     const started = now();
+    const left = Math.floor((deadline - started) / 1e3);
+    if (left < 1) return 0;
     let result;
     try {
-      result = await mateWait(path, args2, io);
+      const wait = Math.min(waitSeconds, left);
+      result = await mateWait(path, { ...args2, timeout_seconds: wait }, io, AbortSignal.timeout((wait + 15) * 1e3));
     } catch (e) {
-      if (endedToken(e)) {
+      if (endedToken(e, path)) {
         write("mate monitor: your token ended: stop and tell your lead");
         return 1;
       }
@@ -2766,7 +2779,7 @@ async function teammate(sub, name, flags, env, lead, script) {
     return 1;
   }
 }
-var MATE_USAGE = "Usage: mate claim <name> <code|-> --url <dashboard> [--to <file>] | mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate monitor [--only-mine] | mate release; call, wait, monitor and release take --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
+var MATE_USAGE = "Usage: mate claim <name> <code|-> --url <dashboard> [--to <file>] | mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate monitor [--only-mine] [--for 29] | mate release; call, wait, monitor and release take --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
 function mateFile(flags, env) {
   const file = flags["token-file"]?.trim() || env.WILDWARE_FEED_TEAMMATE_FILE?.trim();
   if (file) return file;
@@ -2806,7 +2819,12 @@ async function mate(sub, rest, flags, env, script, stdin = () => readFileSync7(0
       if (flags["only-mine"]) args2.only_mine = true;
       say(JSON.stringify(await mateWait(file, args2)));
     } else if (sub === "monitor") {
-      return await mateMonitor(file, { onlyMine: !!flags["only-mine"] });
+      const mins = flags.for === void 0 ? 29 : Number(flags.for);
+      if (!Number.isFinite(mins) || mins <= 0) {
+        say("mate monitor: --for takes minutes, e.g. --for 29");
+        return 2;
+      }
+      return await mateMonitor(file, { onlyMine: !!flags["only-mine"], forMinutes: mins });
     } else {
       say(await mateRelease(file));
     }
@@ -2944,7 +2962,8 @@ async function run(argv, env = process.env, script = process.argv[1]) {
       "idle-minutes": { type: "string" },
       timeout: { type: "string" },
       brief: { type: "boolean" },
-      "only-mine": { type: "boolean" }
+      "only-mine": { type: "boolean" },
+      for: { type: "string" }
     }
   });
   const [command, sub] = positionals;

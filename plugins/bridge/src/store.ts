@@ -17,7 +17,7 @@
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 /** A finished pairing: the agent this project joined as. */
@@ -236,7 +236,14 @@ function readJson<T>(path: string, valid: (value: Record<string, unknown>) => bo
 /** Write a JSON file only its owner can read. */
 export function writeSecret(path: string, value: unknown): void {
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	writeFileSync(path, `${JSON.stringify(value, null, '\t')}\n`, { mode: 0o600 });
-	// writeFileSync keeps the mode of a file that already existed.
-	chmodSync(path, 0o600);
+	// A temp file beside it, renamed over the old one: a reader never sees half a file.
+	const temp = `${path}.${process.pid}.tmp`;
+	try {
+		writeFileSync(temp, `${JSON.stringify(value, null, '\t')}\n`, { mode: 0o600 });
+		chmodSync(temp, 0o600);
+		renameSync(temp, path);
+	} catch (e) {
+		rmSync(temp, { force: true });
+		throw e;
+	}
 }

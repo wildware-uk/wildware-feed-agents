@@ -74,4 +74,3 @@ reach you. Answer each message in its own thread, then acknowledge it `done`.
 
 Never print, `cat` or copy the token file. A refusal that says `not_for_teammates` means ask
 your lead. `revoked_token` means your token ended: stop and tell your lead.
-

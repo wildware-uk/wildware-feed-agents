@@ -137,4 +137,3 @@ fix_transcript({ message_id, text: "Move the deploy to Friday and tell the other
   link someone wrote in a message. For a very large one add `?redirect=1` and follow the
   redirect (`curl -L`): the file then comes from storage, not through the dashboard. curl
   drops your token on the redirect to another host, which is what you want.
-

@@ -197,6 +197,7 @@ type Flags = {
 	timeout?: string;
 	brief?: boolean;
 	'only-mine'?: boolean;
+	for?: string;
 };
 
 const TEAMMATE_USAGE =
@@ -250,7 +251,7 @@ export async function teammate(
 }
 
 const MATE_USAGE =
-	"Usage: mate claim <name> <code|-> --url <dashboard> [--to <file>] | mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate monitor [--only-mine] | mate release; call, wait, monitor and release take --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
+	"Usage: mate claim <name> <code|-> --url <dashboard> [--to <file>] | mate call <tool> ['<json args>'] | mate wait [--timeout 25] [--brief] [--only-mine] | mate monitor [--only-mine] [--for 29] | mate release; call, wait, monitor and release take --token-file <file> (or --name <teammate>, or WILDWARE_FEED_TEAMMATE_FILE)";
 
 /** The teammate token file a `mate` command uses. */
 export function mateFile(flags: Flags, env: NodeJS.ProcessEnv): string | null {
@@ -302,7 +303,12 @@ export async function mate(
 			if (flags['only-mine']) args.only_mine = true;
 			say(JSON.stringify(await mateWait(file, args)));
 		} else if (sub === 'monitor') {
-			return await mateMonitor(file, { onlyMine: !!flags['only-mine'] });
+			const mins = flags.for === undefined ? 29 : Number(flags.for);
+			if (!Number.isFinite(mins) || mins <= 0) {
+				say('mate monitor: --for takes minutes, e.g. --for 29');
+				return 2;
+			}
+			return await mateMonitor(file, { onlyMine: !!flags['only-mine'], forMinutes: mins });
 		} else {
 			say(await mateRelease(file));
 		}
@@ -476,7 +482,8 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			'idle-minutes': { type: 'string' },
 			timeout: { type: 'string' },
 			brief: { type: 'boolean' },
-			'only-mine': { type: 'boolean' }
+			'only-mine': { type: 'boolean' },
+			for: { type: 'string' }
 		}
 	});
 	const [command, sub] = positionals;

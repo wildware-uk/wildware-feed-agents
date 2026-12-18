@@ -59,7 +59,8 @@ function dropSection(text, heading, where) {
 	const start = text.indexOf(`\n${heading}\n`);
 	if (start < 0) throw new Error(`${where}: expected a section ${JSON.stringify(heading)}; the master skill changed, update integrations.mjs`);
 	const next = text.indexOf('\n## ', start + heading.length + 2);
-	return text.slice(0, start + 1) + (next < 0 ? '' : text.slice(next + 1));
+	if (next < 0) return `${text.slice(0, start).trimEnd()}\n`;
+	return text.slice(0, start + 1) + text.slice(next + 1);
 }
 
 /**

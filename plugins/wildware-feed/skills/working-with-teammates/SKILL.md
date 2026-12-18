@@ -75,14 +75,15 @@ your lead. `revoked_token` means your token ended: stop and tell your lead.
 ## With a Monitor tool (Claude Code)
 
 `mate monitor` pushes posts to you, so a post from the owner on your card is not left unread
-until your next `mate wait`. It runs for ever and prints one line per post or answer to you,
-nothing when there is none, e.g. `message from=owner message_id=… update_id=…: the text` or
-`answer request_id=… state=answered value=…`. Each line holds the thread to answer in. Add
-`--only-mine` to skip fyi lines. When your token ends it prints
-`your token ended: stop and tell your lead` and exits.
+until your next `mate wait`. It prints one line per post or answer to you,
+nothing when there is none, e.g. `message from=owner role=human update_id=…: the text` or
+`answer request_id=… state=answered value=…`. Each line names the argument to reply with
+(`update_id`, `message_id`, `request_id` or `task_id`): pass it to `post_message`. Add
+`--only-mine` to skip fyi lines. It stops by itself after 29 minutes (`--for <minutes>`) and exits 0.
+When your token ends it prints `your token ended: stop and tell your lead` and exits 1.
 
-First thing: start a Monitor on `mate monitor --token-file <file>` (timeout 30 min, re-arm it
-when it expires), then acknowledge the card your lead gave you. Answer each post in its thread.
+First thing: start a Monitor on `mate monitor --token-file <file>` (Monitor timeout 30 min.
+When it exits 0, start it again. When it exits 1, stop and tell your lead), then acknowledge the card your lead gave you. Answer each post in its thread.
 
 Don't run `mate monitor` and `mate wait` at once on the same token file: they share one cursor,
 so one would eat what the other should show. With a monitor running, don't loop on `mate wait`

@@ -14,7 +14,7 @@
  * The token never reaches stdout: `teammate add` swaps the one-time claim code for it at once and
  * writes it straight to a file, then prints only the path. The helper is handed the path.
  */
-import { readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { origin } from './pair';
 import { callTool, DashboardError, type Dashboard, type Io } from './prompts';
@@ -136,7 +136,7 @@ export async function claimToFile(url: string, code: string, o: ClaimOptions, en
 		`  You are "${file.name}" on the Wildware Feed dashboard, with a token of your own.`,
 		'  Use the wildware-feed:working-with-teammates skill. Your commands:',
 		`  ${feed} mate call <tool> '<json args>' ${flag}`,
-		`  ${feed} mate monitor ${flag}   (first thing: start it in a Monitor, 30 min timeout, re-arm when it ends)`,
+		`  ${feed} mate monitor ${flag}   (Claude Code: run it in a Monitor, 30 min timeout, start it again when it exits 0; other clients: loop on mate wait)`,
 		`  ${feed} mate wait ${flag}   (not at the same time as monitor: they share one cursor)`,
 		`  ${feed} mate release ${flag}`
 	].join('\n');
@@ -153,9 +153,9 @@ export async function mateCall(path: string, tool: string, args: Record<string, 
  * helper's own requests that settled between two waits is still reported. The cursor lives in the
  * token file; the first wait starts from the beginning (a new teammate has no old answers).
  */
-export async function mateWait(path: string, args: Record<string, unknown>, io: Io = {}): Promise<Record<string, unknown>> {
+export async function mateWait(path: string, args: Record<string, unknown>, io: Io = {}, signal?: AbortSignal): Promise<Record<string, unknown>> {
 	const mate = readMate(path);
-	const result = await callTool({ url: mate.url, token: mate.token, agent: mate.name }, 'wait_for_messages', { ...args, since: mate.answers_since ?? '0' }, io);
+	const result = await callTool({ url: mate.url, token: mate.token, agent: mate.name }, 'wait_for_messages', { ...args, since: mate.answers_since ?? '0' }, io, signal);
 	if (typeof result.since === 'string' && result.since !== mate.answers_since) {
 		// Read again: keep everything else in the file as it is now.
 		writeSecret(path, { ...JSON.parse(readFileSync(path, 'utf8')), answers_since: result.since });
@@ -192,17 +192,17 @@ function str(v: unknown): string | undefined {
 	return typeof v === 'string' && v ? v : undefined;
 }
 
-/** One line for a message from wait_for_messages (brief form). */
+/** One line for a message from wait_for_messages (brief form), naming the argument a reply takes. */
 export function messageLine(m: Record<string, unknown>): string {
 	const thread = (m.thread ?? {}) as { kind?: unknown; id?: unknown };
 	const parts = ['message'];
 	parts.push(`from=${str(m.author_name) ?? str(m.author) ?? 'unknown'}`);
-	if (str(m.id)) parts.push(`message_id=${m.id}`);
+	if (str(m.role)) parts.push(`role=${m.role}`);
 	const kind = str(thread.kind);
 	const tid = str(thread.id);
-	if (tid) parts.push(kind === 'task' ? `task_id=${tid}` : kind === 'update' ? `update_id=${tid}` : `thread=${kind ?? ''}:${tid}`);
-	if (str(m.update_id) && m.update_id !== tid) parts.push(`update_id=${m.update_id}`);
-	if (str(m.task_id) && m.task_id !== tid) parts.push(`task_id=${m.task_id}`);
+	const arg = kind === 'request' ? 'request_id' : kind === 'message' ? 'message_id' : kind === 'update' ? 'update_id' : kind === 'task' ? 'task_id' : undefined;
+	if (tid && arg) parts.push(`${arg}=${tid}`);
+	else if (str(m.id)) parts.push(`message_id=${m.id}`);
 	if (str(m.channel)) parts.push(`channel=${m.channel}`);
 	return `${parts.join(' ')}: ${oneLine(m.text ?? m.body)}`;
 }
@@ -213,31 +213,39 @@ export function answerLine(requestId: string, state: string, value?: unknown): s
 	return `answer request_id=${requestId} state=${state}${tail}`;
 }
 
-function endedToken(e: unknown): boolean {
-	return e instanceof TeammateError || (e instanceof DashboardError && /\b401\b|revoked_token/.test(e.message));
+/** The token ended only when its file is gone or the server says so; anything else may pass (a file caught half-written). */
+function endedToken(e: unknown, path: string): boolean {
+	if (e instanceof DashboardError) return /\b401\b|revoked_token/.test(e.message);
+	return e instanceof TeammateError && !existsSync(path);
 }
 
 /**
  * `mate monitor`: loops mateWait for ever and prints one line per message or answer, nothing when a
- * wait times out. Built for a Monitor tool. Returns 1 when the token ended (the only way out
- * besides [io.stop]); network and server errors back off and retry.
+ * wait times out. Built for a Monitor tool, which kills its command at its timeout: so it exits 0 by
+ * itself after [opts.forMinutes] (default 29), its last wait cut short to end before then. Returns 1
+ * when the token ended; network and server errors back off and retry.
  */
-export async function mateMonitor(path: string, opts: { onlyMine?: boolean } = {}, io: MonitorIo = {}): Promise<number> {
+export async function mateMonitor(path: string, opts: { onlyMine?: boolean; forMinutes?: number } = {}, io: MonitorIo = {}): Promise<number> {
 	const write = io.write ?? ((line: string) => void process.stdout.write(`${line}\n`));
 	const sleep = io.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
-	const args: Record<string, unknown> = { timeout_seconds: io.waitSeconds ?? 25, brief: true };
+	const waitSeconds = io.waitSeconds ?? 25;
+	const args: Record<string, unknown> = { brief: true };
 	if (opts.onlyMine) args.only_mine = true;
 	let failures = 0;
 	let failingSince = 0;
 	let noticed = false;
 	const now = io.now ?? Date.now;
+	const deadline = now() + (opts.forMinutes ?? 29) * 60_000;
 	while (!io.stop?.()) {
 		const started = now();
+		const left = Math.floor((deadline - started) / 1000);
+		if (left < 1) return 0;
 		let result: Record<string, unknown>;
 		try {
-			result = await mateWait(path, args, io);
+			const wait = Math.min(waitSeconds, left);
+			result = await mateWait(path, { ...args, timeout_seconds: wait }, io, AbortSignal.timeout((wait + 15) * 1000));
 		} catch (e) {
-			if (endedToken(e)) {
+			if (endedToken(e, path)) {
 				write('mate monitor: your token ended: stop and tell your lead');
 				return 1;
 			}
