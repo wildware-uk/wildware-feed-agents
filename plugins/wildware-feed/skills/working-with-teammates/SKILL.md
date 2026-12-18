@@ -76,11 +76,21 @@ your lead. `revoked_token` means your token ended: stop and tell your lead.
 
 `mate monitor` pushes posts to you, so a post from the owner on your card is not left unread
 until your next `mate wait`. It prints one line per post or answer to you,
-nothing when there is none, e.g. `message from=owner role=human update_id=…: the text` or
-`answer request_id=… state=answered value=…`. Each line names the argument to reply with
-(`update_id`, `message_id`, `request_id` or `task_id`): pass it to `post_message`. Add
-`--only-mine` to skip fyi lines. It stops by itself after 29 minutes (`--for <minutes>`) and exits 0.
-When your token ends it prints `your token ended: stop and tell your lead` and exits 1.
+nothing when there is none, e.g.
+`message id=m1 from=owner role=addressed reply update_id=u1 channel=x: the text` or
+`answer request_id=… state=answered value=…`.
+
+- Acknowledge a post with `message_id=<id>`, then reply with `post_message`, passing the
+  argument named after `reply` (`update_id`, `message_id` or `request_id`). With no thread
+  it is `message_id=<id>`.
+- `role`: addressed = yours to answer; fyi = another agent has it, read only. Add
+  `--only-mine` to skip fyi lines.
+- A line ending in `…` was cut short: read the whole post with
+  `get_messages({message_id: id})`. `files=N` means the post has N files; that read gets them.
+
+It stops by itself after 29 minutes (`--for <minutes>`) and exits 0. When your token ends it
+prints `your token ended: stop and tell your lead` and exits 1; when the token file stays
+unreadable it prints `token file unreadable: tell your lead` and exits 1.
 
 First thing: start a Monitor on `mate monitor --token-file <file>` (Monitor timeout 30 min.
 When it exits 0, start it again. When it exits 1, stop and tell your lead), then acknowledge the card your lead gave you. Answer each post in its thread.

@@ -2545,15 +2545,18 @@ function str2(v) {
 }
 function messageLine(m) {
   const thread = m.thread ?? {};
+  const id = str2(m.id);
   const parts = ["message"];
+  if (id) parts.push(`id=${id}`);
   parts.push(`from=${str2(m.author_name) ?? str2(m.author) ?? "unknown"}`);
   if (str2(m.role)) parts.push(`role=${m.role}`);
   const kind = str2(thread.kind);
   const tid = str2(thread.id);
-  const arg = kind === "request" ? "request_id" : kind === "message" ? "message_id" : kind === "update" ? "update_id" : kind === "task" ? "task_id" : void 0;
-  if (tid && arg) parts.push(`${arg}=${tid}`);
-  else if (str2(m.id)) parts.push(`message_id=${m.id}`);
+  const arg = kind === "request" ? "request_id" : kind === "message" ? "message_id" : kind === "update" ? "update_id" : void 0;
+  if (tid && arg) parts.push(`reply ${arg}=${tid}`);
+  else if (id) parts.push(`reply message_id=${id}`);
   if (str2(m.channel)) parts.push(`channel=${m.channel}`);
+  if (typeof m.files === "number" && m.files > 0) parts.push(`files=${m.files}`);
   return `${parts.join(" ")}: ${oneLine2(m.text ?? m.body)}`;
 }
 function answerLine(requestId, state, value) {
@@ -2564,6 +2567,9 @@ function endedToken(e, path) {
   if (e instanceof DashboardError) return /\b401\b|revoked_token/.test(e.message);
   return e instanceof TeammateError && !existsSync4(path);
 }
+var BAD_FILE_LIMIT = 3;
+var VALUE_READ_MIN_MS = 3e4;
+var VALUE_READ_TIMEOUT_MS = 15e3;
 async function mateMonitor(path, opts = {}, io = {}) {
   const write = io.write ?? ((line) => void process.stdout.write(`${line}
 `));
@@ -2572,6 +2578,7 @@ async function mateMonitor(path, opts = {}, io = {}) {
   const args2 = { brief: true };
   if (opts.onlyMine) args2.only_mine = true;
   let failures = 0;
+  let badFile = 0;
   let failingSince = 0;
   let noticed = false;
   const now = io.now ?? Date.now;
@@ -2589,6 +2596,12 @@ async function mateMonitor(path, opts = {}, io = {}) {
         write("mate monitor: your token ended: stop and tell your lead");
         return 1;
       }
+      if (e instanceof TeammateError) {
+        if (++badFile >= BAD_FILE_LIMIT) {
+          write("mate monitor: token file unreadable: tell your lead");
+          return 1;
+        }
+      } else badFile = 0;
       if (failures === 0) failingSince = now();
       if (!noticed && now() - failingSince >= RECONNECT_NOTICE_MS) {
         noticed = true;
@@ -2599,6 +2612,7 @@ async function mateMonitor(path, opts = {}, io = {}) {
       continue;
     }
     failures = 0;
+    badFile = 0;
     noticed = false;
     const messages = Array.isArray(result.messages) ? result.messages : [];
     for (const m of messages) write(messageLine(m));
@@ -2607,11 +2621,13 @@ async function mateMonitor(path, opts = {}, io = {}) {
       const id = str2(a.request_id);
       if (!id) continue;
       let value;
-      try {
-        const mate2 = readMate(path);
-        const read = await callTool({ url: mate2.url, token: mate2.token, agent: mate2.name }, "get_messages", { request_id: id }, io);
-        value = (read.thread?.card?.response ?? {}).value;
-      } catch {
+      if (deadline - now() >= VALUE_READ_MIN_MS) {
+        try {
+          const mate2 = readMate(path);
+          const read = await callTool({ url: mate2.url, token: mate2.token, agent: mate2.name }, "get_messages", { request_id: id }, io, AbortSignal.timeout(VALUE_READ_TIMEOUT_MS));
+          value = (read.thread?.card?.response ?? {}).value;
+        } catch {
+        }
       }
       write(answerLine(id, str2(a.state) ?? "unknown", value));
     }

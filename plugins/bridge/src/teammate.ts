@@ -192,18 +192,24 @@ function str(v: unknown): string | undefined {
 	return typeof v === 'string' && v ? v : undefined;
 }
 
-/** One line for a message from wait_for_messages (brief form), naming the argument a reply takes. */
+/**
+ * One line for a message from wait_for_messages (brief form). `id=` is the post itself (acknowledge
+ * it with message_id=<id>); `reply` names the argument a reply takes: its thread, or the post.
+ */
 export function messageLine(m: Record<string, unknown>): string {
 	const thread = (m.thread ?? {}) as { kind?: unknown; id?: unknown };
+	const id = str(m.id);
 	const parts = ['message'];
+	if (id) parts.push(`id=${id}`);
 	parts.push(`from=${str(m.author_name) ?? str(m.author) ?? 'unknown'}`);
 	if (str(m.role)) parts.push(`role=${m.role}`);
 	const kind = str(thread.kind);
 	const tid = str(thread.id);
-	const arg = kind === 'request' ? 'request_id' : kind === 'message' ? 'message_id' : kind === 'update' ? 'update_id' : kind === 'task' ? 'task_id' : undefined;
-	if (tid && arg) parts.push(`${arg}=${tid}`);
-	else if (str(m.id)) parts.push(`message_id=${m.id}`);
+	const arg = kind === 'request' ? 'request_id' : kind === 'message' ? 'message_id' : kind === 'update' ? 'update_id' : undefined;
+	if (tid && arg) parts.push(`reply ${arg}=${tid}`);
+	else if (id) parts.push(`reply message_id=${id}`);
 	if (str(m.channel)) parts.push(`channel=${m.channel}`);
+	if (typeof m.files === 'number' && m.files > 0) parts.push(`files=${m.files}`);
 	return `${parts.join(' ')}: ${oneLine(m.text ?? m.body)}`;
 }
 
@@ -219,11 +225,17 @@ function endedToken(e: unknown, path: string): boolean {
 	return e instanceof TeammateError && !existsSync(path);
 }
 
+/** A token file that fails this many reads in a row is broken, not caught half-written. */
+const BAD_FILE_LIMIT = 3;
+/** An answer's value is read only with this much time left before --for ends. */
+const VALUE_READ_MIN_MS = 30_000;
+const VALUE_READ_TIMEOUT_MS = 15_000;
+
 /**
  * `mate monitor`: loops mateWait for ever and prints one line per message or answer, nothing when a
  * wait times out. Built for a Monitor tool, which kills its command at its timeout: so it exits 0 by
  * itself after [opts.forMinutes] (default 29), its last wait cut short to end before then. Returns 1
- * when the token ended; network and server errors back off and retry.
+ * when the token ended, or its file stays unreadable; network and server errors back off and retry.
  */
 export async function mateMonitor(path: string, opts: { onlyMine?: boolean; forMinutes?: number } = {}, io: MonitorIo = {}): Promise<number> {
 	const write = io.write ?? ((line: string) => void process.stdout.write(`${line}\n`));
@@ -232,6 +244,7 @@ export async function mateMonitor(path: string, opts: { onlyMine?: boolean; forM
 	const args: Record<string, unknown> = { brief: true };
 	if (opts.onlyMine) args.only_mine = true;
 	let failures = 0;
+	let badFile = 0;
 	let failingSince = 0;
 	let noticed = false;
 	const now = io.now ?? Date.now;
@@ -243,12 +256,22 @@ export async function mateMonitor(path: string, opts: { onlyMine?: boolean; forM
 		let result: Record<string, unknown>;
 		try {
 			const wait = Math.min(waitSeconds, left);
+			// An abort at wait+15 s can orphan a wait whose messages the server has already marked
+			// read: they are lost to this monitor. Only a hung connection gets that far; the clean
+			// exit 0 at --for ends between waits and loses nothing.
 			result = await mateWait(path, { ...args, timeout_seconds: wait }, io, AbortSignal.timeout((wait + 15) * 1000));
 		} catch (e) {
 			if (endedToken(e, path)) {
 				write('mate monitor: your token ended: stop and tell your lead');
 				return 1;
 			}
+			// The file is there but won't parse, or its address is bad.
+			if (e instanceof TeammateError) {
+				if (++badFile >= BAD_FILE_LIMIT) {
+					write('mate monitor: token file unreadable: tell your lead');
+					return 1;
+				}
+			} else badFile = 0;
 			if (failures === 0) failingSince = now();
 			if (!noticed && now() - failingSince >= RECONNECT_NOTICE_MS) {
 				noticed = true;
@@ -259,6 +282,7 @@ export async function mateMonitor(path: string, opts: { onlyMine?: boolean; forM
 			continue;
 		}
 		failures = 0;
+		badFile = 0;
 		noticed = false;
 		const messages = Array.isArray(result.messages) ? (result.messages as Record<string, unknown>[]) : [];
 		for (const m of messages) write(messageLine(m));
@@ -267,12 +291,15 @@ export async function mateMonitor(path: string, opts: { onlyMine?: boolean; forM
 			const id = str(a.request_id);
 			if (!id) continue;
 			let value: unknown;
-			try {
-				const mate = readMate(path);
-				const read = await callTool({ url: mate.url, token: mate.token, agent: mate.name }, 'get_messages', { request_id: id }, io);
-				value = ((read.thread as { card?: { response?: { value?: unknown } } } | undefined)?.card?.response ?? {}).value;
-			} catch {
-				// The line still names the request: the helper can read it itself.
+			// Near --for's end, skip the value: the Monitor must not kill us mid-read.
+			if (deadline - now() >= VALUE_READ_MIN_MS) {
+				try {
+					const mate = readMate(path);
+					const read = await callTool({ url: mate.url, token: mate.token, agent: mate.name }, 'get_messages', { request_id: id }, io, AbortSignal.timeout(VALUE_READ_TIMEOUT_MS));
+					value = ((read.thread as { card?: { response?: { value?: unknown } } } | undefined)?.card?.response ?? {}).value;
+				} catch {
+					// The line still names the request: the helper can read it itself.
+				}
 			}
 			write(answerLine(id, str(a.state) ?? 'unknown', value));
 		}

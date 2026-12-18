@@ -232,7 +232,7 @@ describe('mate monitor', () => {
 		);
 		expect(r.code).toBe(0);
 		expect(r.lines).toHaveLength(2);
-		expect(r.lines[0]).toMatch(/^message from=owner update_id=u1: hello there x+…$/);
+		expect(r.lines[0]).toMatch(/^message id=m1 from=owner reply update_id=u1: hello there x+…$/);
 		expect(r.lines[0]).not.toContain('\n');
 		expect(r.lines[1]).toBe('answer request_id=r1 state=answered value=Ship it');
 	});
@@ -265,7 +265,7 @@ describe('mate monitor', () => {
 		const r = await run([{ status: 500 }, { status: 502 }, { data: { timed_out: false, messages: [{ id: 'm2', text: 'back' }], answers: [], since: 's9' } }], 3, file);
 		expect(r.code).toBe(0);
 		expect(r.sleeps.slice(0, 2)).toEqual([2000, 5000]);
-		expect(r.lines).toEqual(['message from=unknown message_id=m2: back']);
+		expect(r.lines).toEqual(['message id=m2 from=unknown reply message_id=m2: back']);
 	});
 
 	it('exits 0 by itself after --for, the last wait cut short to end in time', async () => {
@@ -294,7 +294,7 @@ describe('mate monitor', () => {
 		let n = 0;
 		const code = await mateMonitor(file, {}, { fetch: s.fetch, write: (l) => lines.push(l), sleep: async () => void writeFileSync(file, good), stop: () => n++ >= 2, now: () => (n += 0) + 1 });
 		expect(code).toBe(0);
-		expect(lines).toEqual(['message from=unknown message_id=m3: ok']);
+		expect(lines).toEqual(['message id=m3 from=unknown reply message_id=m3: ok']);
 	});
 
 	it('retries when a wait fails to connect or times out', async () => {
@@ -313,12 +313,71 @@ describe('mate monitor', () => {
 	});
 });
 
+describe('mate monitor, the token file and the deadline', () => {
+	async function setup() {
+		const home = dir();
+		await addTeammate(lead, { name: 'helper' }, { HOME: home }, dashboard());
+		return join(home, '.config', 'wildware-feed', 'teammates', 'helper.json');
+	}
+
+	it('exits 1 after the token file fails 3 reads in a row', async () => {
+		const file = await setup();
+		writeFileSync(file, 'not json');
+		const lines: string[] = [];
+		const sleeps: number[] = [];
+		const code = await mateMonitor(file, {}, { fetch: (async () => new Response('{}')) as typeof globalThis.fetch, write: (l) => lines.push(l), sleep: async (ms) => void sleeps.push(ms) });
+		expect(code).toBe(1);
+		expect(sleeps).toHaveLength(2);
+		expect(lines).toEqual(['mate monitor: token file unreadable: tell your lead']);
+	});
+
+	it('exits 1 when the token file has a bad address', async () => {
+		const file = await setup();
+		writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), url: 'http://example.com' }));
+		const lines: string[] = [];
+		const code = await mateMonitor(file, {}, { fetch: (async () => new Response('{}')) as typeof globalThis.fetch, write: (l) => lines.push(l), sleep: async () => {} });
+		expect(code).toBe(1);
+		expect(lines).toEqual(['mate monitor: token file unreadable: tell your lead']);
+	});
+
+	it('reads an answer with a 15 s cap, and skips the read near the deadline', async () => {
+		const file = await setup();
+		let t = 0;
+		const reads: (AbortSignal | null | undefined)[] = [];
+		let wait = 0;
+		const fetch = (async (_u: string, init?: RequestInit) => {
+			const { name } = JSON.parse(String(init?.body)).params;
+			if (name === 'get_messages') {
+				reads.push(init?.signal);
+				return new Response(JSON.stringify({ result: { structuredContent: { thread: { card: { response: { value: 'Ship it' } } } } } }));
+			}
+			wait++;
+			// The first answer lands with plenty of time; the second 20 s before --for ends.
+			t = wait === 1 ? 1_000 : 40_000;
+			return new Response(JSON.stringify({ result: { structuredContent: { timed_out: false, messages: [], answers: [{ request_id: `r${wait}`, state: 'answered' }], since: `s${wait}` } } }));
+		}) as typeof globalThis.fetch;
+		const lines: string[] = [];
+		const code = await mateMonitor(file, { forMinutes: 1 }, { fetch, now: () => t, write: (l) => lines.push(l), sleep: async () => {}, stop: () => wait >= 2 });
+		expect(code).toBe(0);
+		expect(lines).toEqual(['answer request_id=r1 state=answered value=Ship it', 'answer request_id=r2 state=answered']);
+		expect(reads).toHaveLength(1);
+		expect(reads[0]).toBeInstanceOf(AbortSignal);
+	});
+});
+
 describe('messageLine', () => {
 	it('names the argument a reply takes', () => {
-		expect(messageLine({ id: 'm', thread: { kind: 'request', id: 'r1' }, author_name: 'owner', role: 'human', text: 'x' })).toBe('message from=owner role=human request_id=r1: x');
-		expect(messageLine({ id: 'm', thread: { kind: 'message', id: 'm0' }, author: 'a', text: 'x' })).toBe('message from=a message_id=m0: x');
-		expect(messageLine({ id: 'm', thread: { kind: 'task', id: 't1' }, text: 'x' })).toBe('message from=unknown task_id=t1: x');
-		expect(messageLine({ id: 'm9', text: 'x' })).toBe('message from=unknown message_id=m9: x');
+		expect(messageLine({ id: 'm1', thread: { kind: 'update', id: 'u1' }, author_name: 'owner', role: 'addressed', channel: 'x', text: 'hi' })).toBe(
+			'message id=m1 from=owner role=addressed reply update_id=u1 channel=x: hi'
+		);
+		expect(messageLine({ id: 'm', thread: { kind: 'request', id: 'r1' }, author_name: 'owner', role: 'fyi', text: 'x' })).toBe('message id=m from=owner role=fyi reply request_id=r1: x');
+		expect(messageLine({ id: 'm', thread: { kind: 'message', id: 'm0' }, author: 'a', text: 'x' })).toBe('message id=m from=a reply message_id=m0: x');
+		expect(messageLine({ id: 'm9', text: 'x' })).toBe('message id=m9 from=unknown reply message_id=m9: x');
+	});
+
+	it('counts files only when there are some', () => {
+		expect(messageLine({ id: 'm', files: 2, text: 'x' })).toBe('message id=m from=unknown reply message_id=m files=2: x');
+		expect(messageLine({ id: 'm', files: 0, text: 'x' })).toBe('message id=m from=unknown reply message_id=m: x');
 	});
 });
 
