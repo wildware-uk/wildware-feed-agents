@@ -34,9 +34,18 @@ still open:
 list_work({ status: ["todo"], ready: true })
 ```
 
-Each row has `ready`, and `size`, `due`, `blocked_by` and `blocks` when they are set. Don't
+Each row has `ready`, and `priority`, `size`, `due`, `blocked_by` and `blocks` when they are set. Don't
 start a card whose `ready` is false: do what it waits on first, or say in its thread what
 is in the way.
+
+Cards can carry a priority (`urgent`, `high`, `medium`, `low`, or none): set it with
+`set_status({ ..., priority: "high" })`; `priority: null` clears it. To list open work most
+urgent first, in pages, follow `next_cursor` until it is null:
+
+```
+list_work({ status: ["todo", "in_progress", "blocked"], sort: "priority" })
+list_work({ status: ["todo", "in_progress", "blocked"], sort: "priority", cursor: "<next_cursor>" })
+```
 
 ## Doing it
 
