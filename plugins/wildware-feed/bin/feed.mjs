@@ -1189,6 +1189,7 @@ async function takeLock(real, until) {
   const path = join3(work, "lock");
   const id = randomBytes(8).toString("hex");
   for (; ; ) {
+    let stuck;
     mkdirSync3(real, { recursive: true, mode: 493 });
     if (!linkOrFile(work)) quietly(() => mkdirSync3(work, { mode: 493 }));
     const at = linkOrFile(work);
@@ -1213,13 +1214,25 @@ async function takeLock(real, until) {
     const age = Date.now() - (linkOrFile(path)?.mtimeMs ?? Date.now());
     if (age > STALE_LOCK_MS || age < -CLOCK_SLIP_MS) {
       const aside = `${path}-${id}`;
-      quietly(() => renameSync2(path, aside));
-      quietly(() => rmSync2(aside));
-      continue;
+      try {
+        renameSync2(path, aside);
+        quietly(() => rmSync2(aside));
+        continue;
+      } catch (error) {
+        if (error.code !== "ENOENT") stuck = error;
+      }
     }
-    if (Date.now() >= until) return null;
+    if (Date.now() >= until) {
+      if (stuck) throw stuck;
+      return null;
+    }
     await new Promise((r) => setTimeout(r, 25));
   }
+}
+function discard(real, old) {
+  const gone = join3(real, WORK, `new-${randomBytes(6).toString("hex")}`);
+  renameSync2(old, gone);
+  rmSync2(gone, { recursive: true, force: true });
 }
 function recover(real, check) {
   const work = join3(real, WORK);
@@ -1235,7 +1248,7 @@ function recover(real, check) {
       if (!nameProblem(name) && !linkOrFile(join3(real, name))) {
         renameSync2(kept, join3(real, name));
         back = true;
-      } else if (look(kept, null).kind === "clean") rmSync2(kept, { recursive: true, force: true });
+      } else if (look(kept, null).kind === "clean") discard(real, kept);
     }
     quietly(() => rmdirSync(at));
   }
@@ -1284,14 +1297,17 @@ function writeSkill(folder, skill, from) {
   const flags = honest ? void 0 : skill.files.filter((f) => f.executable).map((f) => f.path);
   writePlain(join3(folder, MARKER), markerFor(from, skill, flags), 420);
 }
+function putMarker(target, fresh, content, lock) {
+  writePlain(fresh, content, 420);
+  lock.check();
+  renameSync2(fresh, join3(target, MARKER));
+}
 function carryOut(plan, real, run2, from, skill, lock) {
   const target = join3(real, plan.name);
   const fresh = join3(real, WORK, `new-${run2}`, plan.name);
   const aside = join3(real, WORK, `old-${run2}`, plan.name);
   if (plan.act === "mark") {
-    writePlain(fresh, markerFor(from, skill, readMarker(target)?.executable), 420);
-    lock.check();
-    renameSync2(fresh, join3(target, MARKER));
+    putMarker(target, fresh, markerFor(from, skill, readMarker(target)?.executable), lock);
     return plan.state;
   }
   if (plan.act === "write") {
@@ -1315,7 +1331,7 @@ function carryOut(plan, real, run2, from, skill, lock) {
       throw error;
     }
   }
-  rmSync2(aside, { recursive: true, force: true });
+  if (linkOrFile(aside)) discard(real, aside);
   return plan.state;
 }
 function whyFailed(error) {
@@ -1639,6 +1655,11 @@ async function push(options, env) {
       `Not sent: ${skill.path} was synced from another team. If it should be shared here too, copy the folder, delete ${MARKER} from the copy, and push that.`
     );
   }
+  if (marker && !library.skills.some((s) => s.name === name)) {
+    throw new Problem(
+      `Not sent: ${name} is no longer shared. It was switched off or deleted on the dashboard. Either have it switched back on there and push again, or share yours as a new skill: copy ${skill.path} to a folder with another name, put that name in its ${SKILL_MD}, and push that.`
+    );
+  }
   if (marker && marker.digest === skill.digest) return `Nothing to send: ${name} is the same here as version ${marker.version}.`;
   const response = await ask(options, `/${name}`, {
     method: "PUT",
@@ -1659,18 +1680,47 @@ async function push(options, env) {
     throw new Problem(`Not sent: ${said || `${refusal2(response).message}.`}`);
   }
   const version = Number.isInteger(answer?.version) ? answer.version : void 0;
-  if (marker && version) {
-    const noted = markerFor({ dashboard: place2(options.baseUrl), team: library.team }, { name, version, digest: skill.digest }, marker.executable);
-    quietly(() => writeFileSync3(join3(skill.path, MARKER), noted));
-  }
-  if (!off) await syncSkills({ ...options, env });
+  const cache = {};
+  if (!off) await syncSkills({ ...options, env, cache });
+  const listed = marker && version ? await noteSent({ ...options, cache }, skill, marker, version) : void 0;
   const sent = `${name}${version ? ` as version ${version}` : ""}`;
   if (!marker) {
     return `Shared ${sent}. Your folder stays yours: it is not changed, and later edits on the dashboard won't reach it. To follow the shared one instead, move yours out of the way and run \`skills sync\`.`;
   }
-  if (off) return `Sent ${sent}. Shared skills are off here, so later edits on the dashboard won't reach this folder until you run \`skills on\`.`;
-  const synced = skillFolders(env).some((f) => f.real && join3(f.real, name) === skill.path);
-  return `Sent ${sent}. ${synced ? "This folder follows the shared one again." : "This folder is not where shared skills are kept, so later edits on the dashboard won't reach it."}`;
+  const unreached = "later edits on the dashboard won't reach";
+  if (!skillFolders(env).some((f) => f.real && join3(f.real, name) === skill.path)) {
+    return `Sent ${sent}. This folder is not where shared skills are kept, so ${unreached} it.`;
+  }
+  const strict = readFolder(skill.path, () => false, marker.executable);
+  if ("problem" in strict) return `Sent ${sent}. But ${unreached} this folder: ${strict.problem}.`;
+  if (look(skill.path, library.team).kind === "clean") {
+    return `Sent ${sent}. ${off ? `Shared skills are off here, so ${unreached} this folder until you run \`skills on\`.` : "This folder follows the shared one again."}`;
+  }
+  const since = listed === null ? "It has been switched off or deleted there since" : listed && listed.digest !== skill.digest ? `It has changed there again since (it is at version ${listed.version})` : "Its new version could not be noted here";
+  return `Sent ${sent}. ${since}, so this folder is left as it is, and ${unreached} it.`;
+}
+async function noteSent(options, skill, marker, version) {
+  const mine = markerText(skill.path);
+  if (readMarker(skill.path)?.version !== marker.version) return void 0;
+  const library = await readLibrary(options).catch(() => null);
+  if (library?.team !== marker.team) return void 0;
+  const listed = library.skills.find((s) => s.name === marker.name) ?? null;
+  if (!listed || listed.version < version || listed.digest !== skill.digest) return listed;
+  const parent = dirname2(skill.path);
+  const lock = await takeLock(parent, Date.now() + (options.lockWaitMs ?? 5e3)).catch(() => null);
+  if (!lock) return listed;
+  const run2 = join3(parent, WORK, `new-${randomBytes(6).toString("hex")}`);
+  try {
+    recover(parent, lock.check);
+    mkdirSync3(run2);
+    const from = { dashboard: place2(options.baseUrl), team: library.team };
+    if (markerText(skill.path) === mine) putMarker(skill.path, join3(run2, MARKER), markerFor(from, listed, marker.executable), lock);
+  } catch {
+  } finally {
+    quietly(() => rmSync2(run2, { recursive: true, force: true }));
+    lock.release();
+  }
+  return listed;
 }
 
 // src/monitor.ts

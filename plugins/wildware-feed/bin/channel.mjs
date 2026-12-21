@@ -17950,6 +17950,7 @@ async function takeLock(real, until) {
   const path = join2(work, "lock");
   const id = randomBytes(8).toString("hex");
   for (; ; ) {
+    let stuck;
     mkdirSync2(real, { recursive: true, mode: 493 });
     if (!linkOrFile(work)) quietly(() => mkdirSync2(work, { mode: 493 }));
     const at = linkOrFile(work);
@@ -17974,13 +17975,25 @@ async function takeLock(real, until) {
     const age = Date.now() - (linkOrFile(path)?.mtimeMs ?? Date.now());
     if (age > STALE_LOCK_MS || age < -CLOCK_SLIP_MS) {
       const aside = `${path}-${id}`;
-      quietly(() => renameSync(path, aside));
-      quietly(() => rmSync(aside));
-      continue;
+      try {
+        renameSync(path, aside);
+        quietly(() => rmSync(aside));
+        continue;
+      } catch (error2) {
+        if (error2.code !== "ENOENT") stuck = error2;
+      }
     }
-    if (Date.now() >= until) return null;
+    if (Date.now() >= until) {
+      if (stuck) throw stuck;
+      return null;
+    }
     await new Promise((r) => setTimeout(r, 25));
   }
+}
+function discard(real, old) {
+  const gone = join2(real, WORK, `new-${randomBytes(6).toString("hex")}`);
+  renameSync(old, gone);
+  rmSync(gone, { recursive: true, force: true });
 }
 function recover(real, check) {
   const work = join2(real, WORK);
@@ -17996,7 +18009,7 @@ function recover(real, check) {
       if (!nameProblem(name) && !linkOrFile(join2(real, name))) {
         renameSync(kept, join2(real, name));
         back = true;
-      } else if (look(kept, null).kind === "clean") rmSync(kept, { recursive: true, force: true });
+      } else if (look(kept, null).kind === "clean") discard(real, kept);
     }
     quietly(() => rmdirSync(at));
   }
@@ -18045,14 +18058,17 @@ function writeSkill(folder, skill, from) {
   const flags = honest ? void 0 : skill.files.filter((f) => f.executable).map((f) => f.path);
   writePlain(join2(folder, MARKER), markerFor(from, skill, flags), 420);
 }
+function putMarker(target, fresh, content, lock) {
+  writePlain(fresh, content, 420);
+  lock.check();
+  renameSync(fresh, join2(target, MARKER));
+}
 function carryOut(plan, real, run, from, skill, lock) {
   const target = join2(real, plan.name);
   const fresh = join2(real, WORK, `new-${run}`, plan.name);
   const aside = join2(real, WORK, `old-${run}`, plan.name);
   if (plan.act === "mark") {
-    writePlain(fresh, markerFor(from, skill, readMarker(target)?.executable), 420);
-    lock.check();
-    renameSync(fresh, join2(target, MARKER));
+    putMarker(target, fresh, markerFor(from, skill, readMarker(target)?.executable), lock);
     return plan.state;
   }
   if (plan.act === "write") {
@@ -18076,7 +18092,7 @@ function carryOut(plan, real, run, from, skill, lock) {
       throw error2;
     }
   }
-  rmSync(aside, { recursive: true, force: true });
+  if (linkOrFile(aside)) discard(real, aside);
   return plan.state;
 }
 function whyFailed(error2) {

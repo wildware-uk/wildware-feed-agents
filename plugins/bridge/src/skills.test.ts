@@ -424,16 +424,23 @@ describe('a server that is wrong, old or away', () => {
 	it('stops at its deadline, keeping whole skills only', async () => {
 		const { server, sync, claude } = setup(['claude']);
 		for (let i = 0; i < 30; i++) server.save(`skill-${i}`);
-		server.answer = async (call) => {
-			if (call.path.includes('skill-')) await new Promise((r) => setTimeout(r, 60));
+		// A clock that only moves when a skill is fetched, so a busy machine changes nothing.
+		const started = Date.now();
+		let now = started;
+		const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+		server.answer = (call) => {
+			if (call.path.includes('skill-')) now += 1000;
 			return null;
 		};
-		const started = Date.now();
-		const report = await sync({ deadline: started + 150 });
-		expect(Date.now() - started).toBeLessThan(1000);
-		expect(report).toMatchObject({ ok: false });
+		try {
+			expect(await sync({ deadline: started + 20_000 })).toMatchObject({ ok: false, again: true });
+		} finally {
+			clock.mockRestore();
+		}
+		expect(now).toBeLessThan(started + 20_000);
 		// Slow to fetch, but not in vain: with only short syncs, the library still gets here in the end.
-		expect(readdirSync(claude).length).toBeGreaterThan(0);
+		expect(readdirSync(claude).length).toBeGreaterThan(5);
+		expect(readdirSync(claude).length).toBeLessThan(20);
 		for (const name of readdirSync(claude)) expect(existsSync(join(claude, name, MARKER))).toBe(true);
 		server.answer = null;
 		await sync();
@@ -742,6 +749,135 @@ describe('push', () => {
 		expect(JSON.parse(text(s.claude, 'triage', MARKER)).version).toBe(2);
 		expect(text(s.agents, 'triage/SKILL.md')).toContain('better');
 		expect(await s.sync()).toMatchObject({ changed: false });
+	});
+
+	it('refuses an edit of a skill that is switched off or deleted, and keeps it', async () => {
+		for (const gone of ['off', 'deleted']) {
+			const s = setup(['claude']);
+			s.server.save('triage', 'v1\n');
+			await s.sync();
+			put(join(s.claude, 'triage/SKILL.md'), skillMd('triage', 'mine\n'));
+			if (gone === 'off') s.server.off.add('triage');
+			else s.server.skills.delete('triage');
+			const before = tree(s.claude);
+
+			expect(await push(s, 'triage')).toMatchObject({ ok: false, text: expect.stringMatching(/switched off or deleted/) });
+			expect(s.server.asked('PUT')).toBe(0);
+			await s.sync();
+			expect(tree(s.claude)).toEqual(before);
+			expect(text(s.claude, 'triage/SKILL.md')).toContain('mine');
+		}
+	});
+
+	const gone = {
+		'switched off': (s: ReturnType<typeof setup>) => void s.server.off.add('triage'),
+		deleted: (s: ReturnType<typeof setup>) => void s.server.skills.delete('triage'),
+		'deleted and made again': (s: ReturnType<typeof setup>) => {
+			s.server.skills.delete('triage');
+			s.server.save('triage', 'theirs\n').version = 7;
+		}
+	};
+	const kept = {
+		'in place': () => {},
+		'in place, with syncing off': (s: ReturnType<typeof setup>) => setSkillsOff(s.env, true),
+		'in place, with a git repo in it': (s: ReturnType<typeof setup>) => put(join(s.claude, 'triage/.git/HEAD'), 'x'),
+		elsewhere: (s: ReturnType<typeof setup>) => {
+			mkdirSync(join(s.home, 'work'));
+			renameSync(join(s.claude, 'triage'), join(s.home, 'work/triage'));
+		}
+	};
+	it.each(Object.keys(gone).flatMap((how) => Object.keys(kept).map((where) => [how, where] as [keyof typeof gone, keyof typeof kept])))(
+		'never loses the text when the skill is %s at any moment of the push (folder %s)',
+		async (how, where) => {
+			let last = 0;
+			for (let at = 1; ; at++) {
+				const s = setup(['claude']);
+				s.server.save('triage', 'v1\n');
+				await s.sync();
+				put(join(s.claude, 'triage/SKILL.md'), skillMd('triage', 'mine\n'));
+				kept[where](s);
+				const folder = where === 'elsewhere' ? join(s.home, 'work/triage') : join(s.claude, 'triage');
+				let asked = 0;
+				s.server.answer = () => {
+					if (++asked === at) gone[how](s);
+					return null;
+				};
+				const out = await push(s, where === 'elsewhere' ? './work/triage' : 'triage');
+				expect(existsSync(folder) && text(folder, 'SKILL.md'), `request ${at}: ${out.text}`).toContain('mine');
+				if (asked < at) break;
+				expect(out.text, `request ${at}`).not.toMatch(/follows/);
+				// Nor does the next sync take it, or the next push pass for an edit of theirs.
+				expect(JSON.parse(text(folder, MARKER)).version, `request ${at}`).toBe(1);
+				setSkillsOff(s.env, false);
+				await s.sync();
+				expect(text(folder, 'SKILL.md'), `request ${at}, then a sync`).toContain('mine');
+				last = at;
+			}
+			// The list, the save, and the list again.
+			expect(last).toBeGreaterThanOrEqual(3);
+		}
+	);
+
+	it('treats a skill deleted and made again as somebody else\'s newer one', async () => {
+		const s = setup(['claude']);
+		s.server.save('triage', 'v1\n');
+		await s.sync();
+		put(join(s.claude, 'triage/SKILL.md'), skillMd('triage', 'mine\n'));
+		s.server.skills.clear();
+		s.server.save('triage', 'theirs\n').version = 3;
+		const before = tree(s.claude);
+
+		expect(await push(s, 'triage')).toMatchObject({ ok: false, text: expect.stringMatching(/since version 1 \(it is at version 3\)[\s\S]*[Mm]ove/) });
+
+		expect(s.server.skills.get('triage')).toMatchObject({ version: 3 });
+		expect(tree(s.claude)).toEqual(before);
+		expect(text(s.claude, 'triage/SKILL.md')).toContain('mine');
+	});
+
+	it('does not claim that a folder with a git repo in it follows the shared one, and still notes what it sent', async () => {
+		const s = setup(['claude']);
+		s.server.save('triage', 'v1\n');
+		await s.sync();
+		put(join(s.claude, 'triage/.git/HEAD'), 'x');
+		put(join(s.claude, 'triage/SKILL.md'), skillMd('triage', 'one\n'));
+		const out = await push(s, 'triage');
+		expect(out).toMatchObject({ ok: true, text: expect.stringMatching(/version 2[\s\S]*won't reach[\s\S]*\.git/) });
+		expect(out.text).not.toMatch(/follows/);
+		expect(states(await s.sync())).toEqual(['Claude Code triage: edited']);
+		put(join(s.claude, 'triage/SKILL.md'), skillMd('triage', 'two\n'));
+		expect(await push(s, 'triage')).toMatchObject({ ok: true, text: expect.stringContaining('version 3') });
+	});
+
+	it.each(['in place', 'in place, with syncing off', 'elsewhere'] as const)('keeps the list of run files a disk without run bits needs (folder %s)', async (where) => {
+		const s = setup(['claude']);
+		s.server.save('triage', 'v1\n', [{ path: 'run.sh', content: 'x', executable: true }]);
+		await s.sync();
+		const marker = JSON.parse(text(s.claude, 'triage', MARKER));
+		put(join(s.claude, 'triage', MARKER), JSON.stringify({ ...marker, executable: ['run.sh'] }));
+		chmodSync(join(s.claude, 'triage/run.sh'), 0o644);
+		put(join(s.claude, 'triage/SKILL.md'), skillMd('triage', 'mine\n'));
+		kept[where](s);
+		const folder = where === 'elsewhere' ? join(s.home, 'work/triage') : join(s.claude, 'triage');
+
+		expect(await push(s, where === 'elsewhere' ? './work/triage' : 'triage')).toMatchObject({ ok: true });
+
+		expect(JSON.parse(text(folder, MARKER))).toMatchObject({ version: 2, executable: ['run.sh'] });
+		expect(s.server.skills.get('triage')!.files.find((f) => f.path === 'run.sh')).toMatchObject({ executable: true });
+	});
+
+	it('leaves the marker to whoever holds the lock', async () => {
+		const s = setup(['claude']);
+		s.server.save('triage', 'v1\n');
+		await s.sync();
+		put(join(s.claude, 'triage/SKILL.md'), skillMd('triage', 'mine\n'));
+		put(join(s.claude, WORK, 'lock'), 'another');
+		const out = await push(s, 'triage');
+		expect(out).toMatchObject({ ok: true, text: expect.stringContaining('version 2') });
+		expect(out.text).not.toMatch(/follows/);
+		expect(JSON.parse(text(s.claude, 'triage', MARKER)).version).toBe(1);
+		rmSync(join(s.claude, WORK), { recursive: true });
+		await s.sync();
+		expect(JSON.parse(text(s.claude, 'triage', MARKER)).version).toBe(2);
 	});
 
 	it('goes by the version the dashboard gives a new skill, whatever it is', async () => {

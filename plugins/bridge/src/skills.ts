@@ -428,6 +428,7 @@ async function takeLock(real: string, until: number): Promise<Lock | null> {
 	const path = join(work, 'lock');
 	const id = randomBytes(8).toString('hex');
 	for (;;) {
+		let stuck: unknown;
 		mkdirSync(real, { recursive: true, mode: 0o755 });
 		if (!linkOrFile(work)) quietly(() => mkdirSync(work, { mode: 0o755 }));
 		const at = linkOrFile(work);
@@ -454,13 +455,31 @@ async function takeLock(real: string, until: number): Promise<Lock | null> {
 		const age = Date.now() - (linkOrFile(path)?.mtimeMs ?? Date.now());
 		if (age > STALE_LOCK_MS || age < -CLOCK_SLIP_MS) {
 			const aside = `${path}-${id}`;
-			quietly(() => renameSync(path, aside));
-			quietly(() => rmSync(aside));
-			continue;
+			try {
+				renameSync(path, aside);
+				quietly(() => rmSync(aside));
+				continue;
+			} catch (error) {
+				// Gone already means somebody else moved it. Otherwise we may not touch what is in here.
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') stuck = error;
+			}
 		}
-		if (Date.now() >= until) return null;
+		if (Date.now() >= until) {
+			if (stuck) throw stuck;
+			return null;
+		}
 		await new Promise((r) => setTimeout(r, 25));
 	}
+}
+
+/**
+ * Deletes an old copy of ours, out of the way first under a name that [recover] always deletes.
+ * Killed part way, what is left can then never be put back as if it were a skill.
+ */
+function discard(real: string, old: string): void {
+	const gone = join(real, WORK, `new-${randomBytes(6).toString('hex')}`);
+	renameSync(old, gone);
+	rmSync(gone, { recursive: true, force: true });
 }
 
 /**
@@ -481,7 +500,7 @@ function recover(real: string, check: () => void): boolean {
 			if (!nameProblem(name) && !linkOrFile(join(real, name))) {
 				renameSync(kept, join(real, name));
 				back = true;
-			} else if (look(kept, null).kind === 'clean') rmSync(kept, { recursive: true, force: true });
+			} else if (look(kept, null).kind === 'clean') discard(real, kept);
 		}
 		quietly(() => rmdirSync(at));
 	}
@@ -543,6 +562,13 @@ function writeSkill(folder: string, skill: Skill, from: Origin): void {
 	writePlain(join(folder, MARKER), markerFor(from, skill, flags), 0o644);
 }
 
+/** Puts a new marker in a skill folder, whole or not at all. [fresh] is where to write it first. */
+function putMarker(target: string, fresh: string, content: string, lock: Lock): void {
+	writePlain(fresh, content, 0o644);
+	lock.check();
+	renameSync(fresh, join(target, MARKER));
+}
+
 /**
  * Does one plan. Each step leaves either the old folder or the new one in place, whole. The lock
  * is checked right before each rename that touches the person's folder.
@@ -552,9 +578,7 @@ function carryOut(plan: Plan, real: string, run: string, from: Origin, skill: Sk
 	const fresh = join(real, WORK, `new-${run}`, plan.name);
 	const aside = join(real, WORK, `old-${run}`, plan.name);
 	if (plan.act === 'mark') {
-		writePlain(fresh, markerFor(from, skill, readMarker(target)?.executable), 0o644);
-		lock.check();
-		renameSync(fresh, join(target, MARKER));
+		putMarker(target, fresh, markerFor(from, skill, readMarker(target)?.executable), lock);
 		return plan.state;
 	}
 	if (plan.act === 'write') {
@@ -579,7 +603,7 @@ function carryOut(plan: Plan, real: string, run: string, from: Origin, skill: Sk
 			throw error;
 		}
 	}
-	rmSync(aside, { recursive: true, force: true });
+	if (linkOrFile(aside)) discard(real, aside);
 	return plan.state;
 }
 
@@ -986,6 +1010,11 @@ async function push(options: PushOptions, env: NodeJS.ProcessEnv): Promise<strin
 			`Not sent: ${skill.path} was synced from another team. If it should be shared here too, copy the folder, delete ${MARKER} from the copy, and push that.`
 		);
 	}
+	if (marker && !library.skills.some((s) => s.name === name)) {
+		throw new Problem(
+			`Not sent: ${name} is no longer shared. It was switched off or deleted on the dashboard. Either have it switched back on there and push again, or share yours as a new skill: copy ${skill.path} to a folder with another name, put that name in its ${SKILL_MD}, and push that.`
+		);
+	}
 	if (marker && marker.digest === skill.digest) return `Nothing to send: ${name} is the same here as version ${marker.version}.`;
 
 	const response = await ask(options, `/${name}`, {
@@ -1010,18 +1039,64 @@ async function push(options: PushOptions, env: NodeJS.ProcessEnv): Promise<strin
 	}
 
 	const version = Number.isInteger(answer?.version) ? (answer!.version as number) : undefined;
-	if (marker && version) {
-		// What it holds is now that version, wherever it is and whether or not we sync here. Without
-		// this, the next push from it would look like it was made from an old one.
-		const noted = markerFor({ dashboard: place(options.baseUrl), team: library.team }, { name, version, digest: skill.digest }, marker.executable);
-		quietly(() => writeFileSync(join(skill.path, MARKER), noted));
-	}
-	if (!off) await syncSkills({ ...options, env });
+	// The folder still counts as edited, so a sync can't touch its text. If the dashboard lists that
+	// same text by now, the sync notes the new version in it, and it is followed again.
+	const cache: SyncOptions['cache'] = {};
+	if (!off) await syncSkills({ ...options, env, cache });
+	const listed = marker && version ? await noteSent({ ...options, cache }, skill, marker, version) : undefined;
 	const sent = `${name}${version ? ` as version ${version}` : ''}`;
 	if (!marker) {
 		return `Shared ${sent}. Your folder stays yours: it is not changed, and later edits on the dashboard won't reach it. To follow the shared one instead, move yours out of the way and run \`skills sync\`.`;
 	}
-	if (off) return `Sent ${sent}. Shared skills are off here, so later edits on the dashboard won't reach this folder until you run \`skills on\`.`;
-	const synced = skillFolders(env).some((f) => f.real && join(f.real, name) === skill.path);
-	return `Sent ${sent}. ${synced ? 'This folder follows the shared one again.' : "This folder is not where shared skills are kept, so later edits on the dashboard won't reach it."}`;
+	const unreached = "later edits on the dashboard won't reach";
+	if (!skillFolders(env).some((f) => f.real && join(f.real, name) === skill.path)) {
+		return `Sent ${sent}. This folder is not where shared skills are kept, so ${unreached} it.`;
+	}
+	const strict = readFolder(skill.path, () => false, marker.executable);
+	if ('problem' in strict) return `Sent ${sent}. But ${unreached} this folder: ${strict.problem}.`;
+	if (look(skill.path, library.team).kind === 'clean') {
+		return `Sent ${sent}. ${off ? `Shared skills are off here, so ${unreached} this folder until you run \`skills on\`.` : 'This folder follows the shared one again.'}`;
+	}
+	const since =
+		listed === null
+			? 'It has been switched off or deleted there since'
+			: listed && listed.digest !== skill.digest
+				? `It has changed there again since (it is at version ${listed.version})`
+				: 'Its new version could not be noted here';
+	return `Sent ${sent}. ${since}, so this folder is left as it is, and ${unreached} it.`;
+}
+
+/**
+ * Notes in a folder that what it holds is now [version], where a sync hasn't: syncing is off, the
+ * folder is kept elsewhere, or it holds something a shared skill can't. Without that, the next
+ * push from it would look like it was made from an old version.
+ *
+ * A folder with that note counts as an unedited copy, which a sync may remove or replace. So it is
+ * made only while the dashboard still lists this very text. Answers what it lists, null for nothing,
+ * or undefined when there was no need to ask or no answer.
+ */
+async function noteSent(options: SyncOptions, skill: Candidate, marker: Marker, version: number): Promise<Listed | null | undefined> {
+	const mine = markerText(skill.path);
+	if (readMarker(skill.path)?.version !== marker.version) return undefined;
+	const library = await readLibrary(options).catch(() => null);
+	if (library?.team !== marker.team) return undefined;
+	const listed = library.skills.find((s) => s.name === marker.name) ?? null;
+	if (!listed || listed.version < version || listed.digest !== skill.digest) return listed;
+	const parent = dirname(skill.path);
+	const lock = await takeLock(parent, Date.now() + (options.lockWaitMs ?? 5000)).catch(() => null);
+	if (!lock) return listed;
+	const run = join(parent, WORK, `new-${randomBytes(6).toString('hex')}`);
+	try {
+		recover(parent, lock.check);
+		mkdirSync(run);
+		const from = { dashboard: place(options.baseUrl), team: library.team };
+		// Unless a sync got to it while we waited.
+		if (markerText(skill.path) === mine) putMarker(skill.path, join(run, MARKER), markerFor(from, listed, marker.executable), lock);
+	} catch {
+		// Not noted, then: the folder stays as it was, which is safe.
+	} finally {
+		quietly(() => rmSync(run, { recursive: true, force: true }));
+		lock.release();
+	}
+	return listed;
 }

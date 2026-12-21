@@ -44,6 +44,8 @@ type Call = { method: string; path: string; body: Record<string, unknown> | null
 /** The agent routes of a dashboard. `answer` replaces them, for a server that is broken or old. */
 export class FakeDashboard {
 	skills = new Map<string, Stored>();
+	/** Skills switched off: not listed and not served, but a save from the right version still lands. */
+	off = new Set<string>();
 	calls: Call[] = [];
 	team = 'team-1';
 	answer: ((call: Call) => Response | Promise<Response> | null) | null = null;
@@ -77,7 +79,7 @@ export class FakeDashboard {
 	private handle(call: Call): Response {
 		const one = (name: string, s: Stored) => ({ name, description: s.description, version: s.version, digest: digestOf(s.files) });
 		if (call.path === '/api/agent/skills') {
-			const body = JSON.stringify({ team: this.team, skills: [...this.skills].map(([name, s]) => one(name, s)) });
+			const body = JSON.stringify({ team: this.team, skills: [...this.skills].filter(([name]) => !this.off.has(name)).map(([name, s]) => one(name, s)) });
 			const etag = `"${digestOf([{ path: 'list', content: body, executable: false }])}"`;
 			if (call.headers['if-none-match'] === etag) return new Response(null, { status: 304, headers: { etag } });
 			return new Response(body, { headers: { etag } });
@@ -91,6 +93,6 @@ export class FakeDashboard {
 			this.skills.set(name, saved);
 			return Response.json(one(name, saved), { status: now ? 200 : 201 });
 		}
-		return now ? Response.json({ ...one(name, now), files: now.files }) : Response.json({ error: 'not_found', message: 'no such skill' }, { status: 404 });
+		return now && !this.off.has(name) ? Response.json({ ...one(name, now), files: now.files }) : Response.json({ error: 'not_found', message: 'no such skill' }, { status: 404 });
 	}
 }
