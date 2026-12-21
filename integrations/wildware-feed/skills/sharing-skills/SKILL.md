@@ -89,6 +89,8 @@ versions are kept, and a person can put one back. Only people can switch a skill
 `feed.mjs` below is the plugin's script:
 `node "<folder this SKILL.md is in>/../../bin/feed.mjs"` (Node 20 or newer). It signs in with
 `AGENT_DASHBOARD_TOKEN` or `~/.config/wildware-feed/token`, and `AGENT_DASHBOARD_URL` (or `--url`).
+Not there? The skills were copied without the plugin: ask your user for the script, `bin/feed.mjs` in
+https://github.com/wildware-uk/wildware-feed-agents/tree/main/integrations/wildware-feed.
 
 ```
 feed.mjs skills push <name or folder> [--note "what changed"]

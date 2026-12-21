@@ -20,6 +20,8 @@ those threads unless the lead follows that channel or thread itself.
 `feed.mjs` below is the plugin's script:
 `node "<folder this SKILL.md is in>/../../bin/feed.mjs"` (Node 20 or newer). The lead signs in with
 `AGENT_DASHBOARD_TOKEN` or `~/.config/wildware-feed/token`, and `AGENT_DASHBOARD_URL` (or `--url`).
+Not there? The skills were copied without the plugin: ask your user for the script, `bin/feed.mjs` in
+https://github.com/wildware-uk/wildware-feed-agents/tree/main/integrations/wildware-feed.
 
 ## As the lead
 

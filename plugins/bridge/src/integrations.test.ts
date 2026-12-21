@@ -155,8 +155,17 @@ describe('the packages', () => {
 
 	it('a skill only names scripts the installed plugin has, by a path from the skill\'s own folder', () => {
 		const withScript: string[] = [];
+		const copied: string[] = [];
 		for (const [name, skill] of Object.entries(skills)) {
-			const text = skill['SKILL.md'].replace(/<!-- Generated from .* -->/, '').replaceAll('<folder this SKILL.md is in>/', '');
+			const text = skill['SKILL.md']
+				.replace(/<!-- Generated from .* -->/, '')
+				.replaceAll('<folder this SKILL.md is in>/', '')
+				// Where to get the script when the skill folders were copied alone: it must be there too.
+				.replace(/`([^`]+)` in\nhttps:\/\/github\.com\/[\w-]+\/[\w-]+\/tree\/main\/(\S+)\.\n/, (_, file, dir) => {
+					expect(files, `${name} says ${dir} has ${file}`).toHaveProperty([join(dir, file)]);
+					copied.push(name);
+					return '\n';
+				});
 			const named = [...text.matchAll(/[^\s`"'(),]+\.(?:mjs|cjs|js|ts|sh|py)\b/g)].map((m) => m[0]);
 			// scripts/check.sh is a file in the made-up skill that sharing-skills writes.
 			const real = named.filter((n) => !(name === 'sharing-skills' && n === 'scripts/check.sh'));
@@ -171,6 +180,16 @@ describe('the packages', () => {
 			if (paths.length) withScript.push(name);
 		}
 		expect(withScript).toEqual(['sharing-skills', 'working-with-teammates']);
+		expect(copied).toEqual(withScript);
+	});
+
+	it('the whole guide in one file names the script by its place in the repo, as it has no skill folder', () => {
+		const guide = files['integrations/wildware-feed/wildware-feed.md'];
+		const named = [...guide.matchAll(/`node <wildware-feed-agents checkout>\/([^`]+)`/g)].map((m) => m[1]);
+		expect(named).toHaveLength(2);
+		for (const path of named) expect(existsSync(resolve(ROOT, path)), path).toBe(true);
+		expect(guide).not.toContain('SKILL.md is in');
+		expect(guide).not.toContain('copied without the plugin');
 	});
 
 	it('the Codex marketplace points at the package', () => {
