@@ -16,6 +16,8 @@ import { dirname, join } from 'node:path';
 export type DoorbellService = {
 	/** The Codex session name (or id). */
 	thread: string;
+	/** Ring the newest session in this folder; `thread` then only names the service. */
+	cwd?: string;
 	/** The dashboard address. */
 	url: string;
 	/** The shared app-server address, when not the default. */
@@ -49,6 +51,7 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
 function checkValues(service: DoorbellService) {
 	const fields: [string, string | undefined][] = [
 		['--thread', service.thread],
+		['--cwd', service.cwd],
 		['--url', service.url],
 		['--remote', service.remote],
 		['the Node path', service.node],
@@ -65,6 +68,7 @@ function checkValues(service: DoorbellService) {
 
 function args(service: DoorbellService): string[] {
 	const list = [service.node, service.script, 'codex', '--thread', service.thread, '--url', service.url, '--token-file', service.tokenFile];
+	if (service.cwd) list.push('--cwd', service.cwd);
 	if (service.remote) list.push('--remote', service.remote);
 	return list;
 }

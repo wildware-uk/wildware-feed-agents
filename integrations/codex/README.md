@@ -79,7 +79,16 @@ nudges your Codex session when something arrives. Codex then calls `get_messages
 in the thread. Needs Node 20 or newer. The script is `plugins/wildware-feed/bin/feed.mjs` in
 this repo.
 
-**1. Name the session.** In Codex, type `/rename my-agent`.
+**1. Pick the folder your agent works in.** With `--cwd <folder>` the doorbell rings the newest
+Codex session in that folder, so it keeps working when you start a fresh one. If a message was
+still waiting in an older session, it moves to the new one. A fresh session outside the shared
+app-server counts from the first thing you type in it. Use one folder per agent, and close the old
+session when you start a new one. With `codex --remote`, add `-C <folder>`: otherwise the session
+runs in the app-server's folder, not the one you started it from.
+
+Without `--cwd` it rings the session with the name you give in `--thread` (type
+`/rename my-agent` in Codex). A fresh session does not take over the name, so messages would keep
+going to the old one.
 
 **2. For instant delivery, run Codex on its shared server.** Codex can keep sessions in a
 background server (its app-server daemon). The doorbell talks to that server directly, so a
@@ -100,8 +109,10 @@ the queue never fills up.
 
 ```sh
 AGENT_DASHBOARD_URL=https://dashboard.example.com \
-  node feed.mjs codex --thread my-agent
+  node feed.mjs codex --thread my-agent --cwd ~/work/my-agent
 ```
+
+With `--cwd`, `--thread` is only a label.
 
 The token comes from `--token-file <file>` if given, else `AGENT_DASHBOARD_TOKEN`, else
 `~/.config/wildware-feed/token`. Add
@@ -114,7 +125,7 @@ error: it logs it and tries again.
 
 ```sh
 AGENT_DASHBOARD_URL=https://dashboard.example.com \
-  node feed.mjs codex install --thread my-agent
+  node feed.mjs codex install --thread my-agent --cwd ~/work/my-agent
 ```
 
 On Linux this writes a systemd user service (`Restart=always`); on macOS a launchd agent that

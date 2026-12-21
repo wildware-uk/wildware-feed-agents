@@ -33,6 +33,12 @@ describe('service files', () => {
 		expect(unit).not.toMatch(/TOKEN=/);
 	});
 
+	it('passes the folder to follow', () => {
+		expect(systemdUnit({ ...service, cwd: '/work/agent' })).toContain('"--cwd" "/work/agent"');
+		expect(systemdUnit(service)).not.toContain('--cwd');
+		expect(() => systemdUnit({ ...service, cwd: '/a\nb' })).toThrow(/control character/);
+	});
+
 	it('leaves XDG_CONFIG_HOME out when it was not set', () => {
 		expect(systemdUnit(service)).not.toContain('XDG_CONFIG_HOME');
 	});

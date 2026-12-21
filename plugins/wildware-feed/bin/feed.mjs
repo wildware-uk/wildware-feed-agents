@@ -6,7 +6,7 @@ const require = __feedRequire(import.meta.url);
 // src/cli.ts
 import { parseArgs } from "node:util";
 import { basename as basename3, dirname as dirname5, join as join8, resolve as resolve4 } from "node:path";
-import { readFileSync as readFileSync7, rmSync as rmSync5 } from "node:fs";
+import { readFileSync as readFileSync7, rmSync as rmSync5, statSync as statSync2 } from "node:fs";
 
 // src/store.ts
 import { createHash } from "node:crypto";
@@ -888,6 +888,8 @@ async function runMonitor(options) {
 
 // src/codex.ts
 import { execFile } from "node:child_process";
+import { realpathSync as realpathSync2 } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
 // src/codex-rpc.ts
@@ -1156,10 +1158,18 @@ var QUEUE_TIMEOUT_MS = 8e3;
 var BURST_MS = 150;
 var RETRY_MS = [2e3, 5e3, 1e4, 3e4];
 var CLI_GAP_MS = 3e4;
+var SWEEP_MS = 3e4;
+var MOVE_TRIES = 3;
+var MOVED_TEXT = "Messages were left waiting in an older Codex session.";
 var QUEUE_FULL = /cannot contain more than \d+ submissions/i;
-var METHOD_NOT_FOUND = -32601;
+function lacksMethod(error) {
+  if (!(error instanceof RpcError)) return false;
+  return error.code === -32601 || error.code === -32600 && /unknown variant/i.test(error.message);
+}
 var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var NAMEABLE_SOURCES = ["cli", "vscode", "exec", "appServer"];
+var FOLDER_SOURCES = ["cli", "vscode", "appServer"];
+var FOLDER_SESSIONS = 10;
 var defaultRun = (file, args2) => new Promise((resolve5) => {
   execFile(file, args2, { timeout: QUEUE_TIMEOUT_MS, windowsHide: true }, (error, _stdout, stderr) => {
     if (!error) return resolve5({ code: 0, stderr });
@@ -1188,6 +1198,11 @@ function countIn(entry) {
   const match = /^(\d+) new dashboard events\./.exec(text);
   return match ? Number(match[1]) : 1;
 }
+function eventIn(entry) {
+  let text = entry.input?.find((item) => item.type === "text")?.text ?? "";
+  for (const suffix of [CODEX_SUFFIX_MANY, CODEX_SUFFIX]) if (text.endsWith(suffix)) text = text.slice(0, -suffix.length);
+  return text.replace(/^\d+ new dashboard events\. Latest: /, "").trim();
+}
 async function resolveThread(server, thread) {
   if (UUID.test(thread)) return thread;
   const page = await server.call("thread/list", {
@@ -1199,6 +1214,50 @@ async function resolveThread(server, thread) {
   });
   const match = (page?.data ?? []).find((t) => t.name === thread);
   return match?.id ?? null;
+}
+function realFolder(path) {
+  const folder = resolvePath(path);
+  try {
+    return realpathSync2(folder);
+  } catch {
+    return folder;
+  }
+}
+async function folderSessions(server, cwd) {
+  const list = (sortKey) => server.call("thread/list", { cwd, limit: FOLDER_SESSIONS, sortKey, sourceKinds: FOLDER_SOURCES, useStateDbOnly: true });
+  let page;
+  try {
+    page = await list("recency_at");
+  } catch (error) {
+    if (server.closed || unanswered(error)) throw error;
+    page = await list("updated_at");
+  }
+  const main = (t) => !t.parentThreadId && !t.attachedToThreadId && !t.ephemeral;
+  const listed = (page?.data ?? []).filter(main);
+  const fresh = (await unlisted(server, new Set((page?.data ?? []).map((t) => t.id)))).filter(
+    (t) => main(t) && FOLDER_SOURCES.includes(t.source) && !!t.cwd && (t.cwd === cwd || realFolder(t.cwd) === cwd)
+  );
+  if (fresh.length === 0) return listed.map((t) => t.id);
+  const used = (t) => t.recencyAt ?? t.updatedAt ?? t.createdAt ?? 0;
+  return [...fresh, ...listed].sort((a, b) => used(b) - used(a)).map((t) => t.id);
+}
+async function unlisted(server, known) {
+  let ids;
+  try {
+    ids = (await server.call("thread/loaded/list", {}))?.data ?? [];
+  } catch (error) {
+    if (lacksMethod(error)) return [];
+    throw error;
+  }
+  const reads = ids.filter((id) => !known.has(id)).map(async (id) => {
+    try {
+      return (await server.call("thread/read", { threadId: id }))?.thread ?? null;
+    } catch (error) {
+      if (server.closed || unanswered(error)) throw error;
+      return null;
+    }
+  });
+  return (await Promise.all(reads)).filter((t) => t !== null);
 }
 var Doorbell = class {
   constructor(deps) {
@@ -1216,6 +1275,7 @@ var Doorbell = class {
   latest = "";
   busy = false;
   cancelTimer = null;
+  cancelSweep = null;
   failures = 0;
   daemon = null;
   lastCli = Number.NEGATIVE_INFINITY;
@@ -1225,6 +1285,8 @@ var Doorbell = class {
   finishing = false;
   /** How many events each of our queue entries stands for, by entry id. */
   queued = /* @__PURE__ */ new Map();
+  /** Entries being moved out of an older session, by id: how often they were rung for in the newest. */
+  moving = /* @__PURE__ */ new Map();
   idle = [];
   now;
   setTimer;
@@ -1235,6 +1297,10 @@ var Doorbell = class {
     this.count += 1;
     this.latest = content;
     this.schedule(this.burstMs);
+  }
+  /** By folder: pick up nudges an earlier run left in sessions that are closed now. */
+  start() {
+    this.scheduleSweep(0);
   }
   /** How many events are waiting for a nudge. */
   get waiting() {
@@ -1248,6 +1314,8 @@ var Doorbell = class {
   /** Send what is still waiting, once, then stop. For shutdown. */
   async finish() {
     this.finishing = true;
+    this.cancelSweep?.();
+    this.cancelSweep = null;
     this.cancelTimer?.();
     this.cancelTimer = null;
     while (this.busy) await new Promise((resolve5) => this.idle.push(resolve5));
@@ -1256,6 +1324,8 @@ var Doorbell = class {
   }
   stop() {
     this.stopped = true;
+    this.cancelSweep?.();
+    this.cancelSweep = null;
     this.cancelTimer?.();
     this.cancelTimer = null;
     this.daemon?.close();
@@ -1295,6 +1365,7 @@ var Doorbell = class {
     if ("route" in outcome) {
       this.failures = 0;
       this.deps.onDelivered?.(outcome.route, count);
+      if (outcome.route !== "started" && outcome.route !== "steered") this.scheduleSweep(SWEEP_MS);
       if (this.count > 0) this.schedule(this.burstMs);
     } else {
       this.count += count;
@@ -1302,6 +1373,103 @@ var Doorbell = class {
       this.schedule(outcome.retryInMs);
     }
     this.wake();
+  }
+  scheduleSweep(ms) {
+    if (!this.deps.cwd || this.cancelSweep || this.stopped || this.finishing) return;
+    this.cancelSweep = this.setTimer(() => {
+      this.cancelSweep = null;
+      void this.sweep();
+    }, ms);
+  }
+  /**
+   * By folder: move nudges of ours waiting in any session but the newest into the newest. A closed
+   * session never reads its queue, so they would wait there for ever. Runs again while a nudge is
+   * still waiting, as a newer session may start before it is read. Never throws.
+   */
+  async sweep() {
+    const cwd = this.deps.cwd;
+    if (!cwd || this.stopped || this.finishing) return;
+    if (this.busy) return this.scheduleSweep(SWEEP_MS);
+    this.busy = true;
+    let again = false;
+    try {
+      again = await this.sweepOnce(cwd);
+    } catch (error) {
+      if (!lacksMethod(error)) {
+        this.say(`could not check older Codex sessions: ${describe(error)}`);
+        again = true;
+      }
+    } finally {
+      this.busy = false;
+    }
+    if (again) this.scheduleSweep(SWEEP_MS);
+    if (this.count > 0) this.schedule(this.burstMs);
+    this.wake();
+  }
+  async sweepOnce(cwd) {
+    const daemon = await this.daemonConnection();
+    if (daemon) {
+      try {
+        return await this.moveWaiting(daemon, cwd);
+      } catch (error) {
+        if (unanswered(error)) daemon.close();
+        if (daemon.closed && this.daemon === daemon) this.daemon = null;
+        if (!lacksMethod(error)) throw error;
+      }
+    }
+    const local = await this.deps.connectLocal();
+    try {
+      return await this.moveWaiting(local, cwd);
+    } finally {
+      local.close();
+    }
+  }
+  /** One pass. True when a nudge is still waiting somewhere, so another pass is due. */
+  async moveWaiting(server, cwd) {
+    const [newest, ...older] = await folderSessions(server, cwd);
+    if (!newest) return false;
+    const stuck = [];
+    for (const threadId of older) for (const entry of await this.ours(server, threadId)) stuck.push({ threadId, entry });
+    if (stuck.length === 0) return (await this.ours(server, newest)).length > 0;
+    const unrung = stuck.filter(({ entry }) => (this.moving.get(entry.id) ?? 0) < MOVE_TRIES);
+    let waiting = false;
+    if (unrung.length > 0) {
+      const count = unrung.reduce((sum, { entry }) => sum + (this.queued.get(entry.id) ?? countIn(entry)), 0);
+      this.deps.log(`moving ${count} waiting ${count === 1 ? "event" : "events"} from an older Codex session to the newest one`);
+      const outcome = await this.deliver(count, eventIn(unrung[0].entry) || MOVED_TEXT, newest);
+      if (!("route" in outcome)) return true;
+      const sure = outcome.route !== "unconfirmed";
+      for (const { entry } of unrung) this.moving.set(entry.id, sure ? MOVE_TRIES : (this.moving.get(entry.id) ?? 0) + 1);
+      if (!sure) return true;
+      this.deps.onDelivered?.(outcome.route, count);
+      waiting = outcome.route !== "started" && outcome.route !== "steered";
+    } else {
+      waiting = (await this.ours(server, newest)).length > 0;
+    }
+    for (const { threadId, entry } of stuck) {
+      try {
+        await server.call("thread/queue/delete", { threadId, queuedSubmissionId: entry.id });
+      } catch (error) {
+        if (server.closed || unanswered(error)) throw error;
+        this.say(`could not take a nudge back from an older Codex session: ${describe(error)}`);
+        waiting = true;
+        continue;
+      }
+      this.queued.delete(entry.id);
+      this.moving.delete(entry.id);
+    }
+    return waiting;
+  }
+  /** The nudges this doorbell (or an earlier run of it) left on a session's queue. */
+  async ours(server, id) {
+    const list = await server.call("thread/queue/list", { threadId: id, limit: 100 });
+    const entries = list?.data ?? [];
+    return entries.filter((entry) => entry.clientUserMessageId?.startsWith(NUDGE_ID_PREFIX));
+  }
+  /** The session to ring now: the newest in the folder, or the one with the name. */
+  async target(server) {
+    if (!this.deps.cwd) return resolveThread(server, this.deps.thread);
+    return (await folderSessions(server, this.deps.cwd))[0] ?? null;
   }
   /** Say a thing once, until the doorbell's situation changes. */
   say(message) {
@@ -1328,12 +1496,13 @@ var Doorbell = class {
     this.daemon = opened;
     return opened;
   }
-  async deliver(count, latest) {
+  /** Ring for `count` events, in session `to` or else the one {@link target} finds. */
+  async deliver(count, latest, to) {
     const text = nudgeText(count, latest);
     const daemon = await this.daemonConnection();
     if (daemon) {
       try {
-        return await this.throughDaemon(daemon, count, latest, text);
+        return await this.throughDaemon(daemon, count, latest, text, to);
       } catch (error) {
         if (unanswered(error)) daemon.close();
         if (daemon.closed) this.daemon = null;
@@ -1348,14 +1517,14 @@ var Doorbell = class {
     }
     if (local) {
       try {
-        const id = await resolveThread(local, this.deps.thread);
+        const id = to ?? await this.target(local);
         if (!id) return this.missing();
         this.say(
           "no shared Codex app-server is running, so messages wait for the current turn to end. For instant delivery start one (codex app-server daemon start) and restart the Codex session."
         );
         return await this.queue(local, id, count, latest);
       } catch (error) {
-        if (!(error instanceof RpcError && error.code === METHOD_NOT_FOUND)) {
+        if (!lacksMethod(error)) {
           this.deps.log(`queueing through codex app-server failed: ${describe(error)}`);
           return this.backoff();
         }
@@ -1367,11 +1536,12 @@ var Doorbell = class {
     return this.throughCli(count, latest);
   }
   missing() {
-    this.say(`no Codex session named "${this.deps.thread}". Name it in Codex with /rename ${this.deps.thread}.`);
+    if (this.deps.cwd) this.say(`no Codex session in ${this.deps.cwd} yet. Start one there.`);
+    else this.say(`no Codex session named "${this.deps.thread}". Name it in Codex with /rename ${this.deps.thread}.`);
     return { retryInMs: RETRY_MS[RETRY_MS.length - 1] };
   }
-  async throughDaemon(daemon, count, latest, text) {
-    const id = await resolveThread(daemon, this.deps.thread);
+  async throughDaemon(daemon, count, latest, text, to) {
+    const id = to ?? await this.target(daemon);
     if (!id) return this.missing();
     const read = await daemon.call("thread/read", { threadId: id });
     const status2 = read?.thread?.status?.type;
@@ -1391,7 +1561,7 @@ var Doorbell = class {
       }
     } else {
       this.say(
-        `the Codex session "${this.deps.thread}" is not open in the shared app-server, so messages wait for its turn to end. Restart it while the daemon runs (or with --remote unix://) for instant delivery.`
+        `the Codex session ${this.deps.cwd ? `in ${this.deps.cwd}` : `"${this.deps.thread}"`} is not open in the shared app-server, so messages wait for its turn to end. Restart it while the daemon runs (or with --remote unix://) for instant delivery.`
       );
     }
     return this.queue(daemon, id, count, latest);
@@ -1447,6 +1617,10 @@ var Doorbell = class {
     }
   }
   async throughCli(count, latest) {
+    if (this.deps.cwd) {
+      this.say("following a folder needs a Codex with app-server queue support; update Codex, or leave out --cwd to ring a session by name");
+      return this.backoff();
+    }
     const since = this.now() - this.lastCli;
     if (since < CLI_GAP_MS) return { retryInMs: CLI_GAP_MS - since };
     let result;
@@ -1477,6 +1651,7 @@ async function runDoorbell(options) {
   const endpoint = (options.remote ? parseEndpoint(options.remote) : null) ?? { kind: "unix", path: daemonSocketPath() };
   const bell = new Doorbell({
     thread: options.thread,
+    cwd: options.cwd,
     connectDaemon: options.connectDaemon ?? (() => connectSocket(endpoint)),
     connectLocal: options.connectLocal ?? (() => spawnStdio(codex)),
     runCli: (args2) => run2(codex, args2),
@@ -1484,6 +1659,7 @@ async function runDoorbell(options) {
     burstMs: options.burstMs,
     onDelivered: options.onDelivered
   });
+  bell.start();
   try {
     await runBridge({
       baseUrl: options.baseUrl,
@@ -1511,6 +1687,7 @@ var CONTROL = /[\u0000-\u001f\u007f]/;
 function checkValues(service) {
   const fields = [
     ["--thread", service.thread],
+    ["--cwd", service.cwd],
     ["--url", service.url],
     ["--remote", service.remote],
     ["the Node path", service.node],
@@ -1526,6 +1703,7 @@ function checkValues(service) {
 }
 function args(service) {
   const list = [service.node, service.script, "codex", "--thread", service.thread, "--url", service.url, "--token-file", service.tokenFile];
+  if (service.cwd) list.push("--cwd", service.cwd);
   if (service.remote) list.push("--remote", service.remote);
   return list;
 }
@@ -2971,6 +3149,7 @@ async function run(argv, env = process.env, script = process.argv[1]) {
       from: { type: "string" },
       note: { type: "string" },
       thread: { type: "string" },
+      cwd: { type: "string" },
       remote: { type: "string" },
       "token-file": { type: "string" },
       about: { type: "string" },
@@ -2986,11 +3165,17 @@ async function run(argv, env = process.env, script = process.argv[1]) {
   if (command === "mate") return mate(sub, positionals.slice(2), values, env, script);
   if (command === "codex") {
     const thread = values.thread?.trim();
+    const cwd = values.cwd?.trim() ? realFolder(values.cwd.trim()) : void 0;
     const remote = values.remote?.trim() || void 0;
     if (!thread || sub && sub !== "install") {
       process.stderr.write(
-        "Usage: feed.mjs codex [install] --thread <codex session name> [--url <dashboard>] [--token-file <file>] [--remote unix://PATH|ws://host:port] [--force]\n"
+        "Usage: feed.mjs codex [install] --thread <codex session name> [--cwd <folder: ring its newest session>] [--url <dashboard>] [--token-file <file>] [--remote unix://PATH|ws://host:port] [--force]\n"
       );
+      return 2;
+    }
+    if (values.cwd !== void 0 && (!cwd || sub === "install" && !statSync2(cwd, { throwIfNoEntry: false })?.isDirectory())) {
+      process.stderr.write(`agent-dashboard doorbell: --cwd needs a folder that exists${cwd ? `, and ${cwd} does not` : ""}
+`);
       return 2;
     }
     if (remote && !parseEndpoint(remote, env)) {
@@ -3011,6 +3196,7 @@ async function run(argv, env = process.env, script = process.argv[1]) {
         done = installDoorbell(
           {
             thread,
+            cwd,
             url: found.url,
             remote,
             node: process.execPath,
@@ -3036,9 +3222,9 @@ ${done.note}
       );
       return 0;
     }
-    process.stderr.write(`agent-dashboard doorbell: ringing Codex session "${thread}" for ${found.url}
+    process.stderr.write(`agent-dashboard doorbell: ringing ${cwd ? `the newest Codex session in ${cwd}` : `Codex session "${thread}"`} for ${found.url}
 `);
-    await runDoorbell({ baseUrl: found.url, token: found.token, thread, remote });
+    await runDoorbell({ baseUrl: found.url, token: found.token, thread, cwd, remote });
     return 0;
   }
   const data = values.data?.trim() || env.CLAUDE_PLUGIN_DATA?.trim() || dataDirFor(script);

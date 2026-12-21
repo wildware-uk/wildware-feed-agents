@@ -4,11 +4,14 @@ import {
 	CODEX_SUFFIX,
 	CODEX_SUFFIX_MANY,
 	Doorbell,
+	MOVE_TRIES,
 	NUDGE_ID_PREFIX,
 	nudgeText,
 	queueArgs,
 	RETRY_MS,
+	realFolder,
 	runDoorbell,
+	SWEEP_MS,
 	type DoorbellDeps,
 	type Route
 } from './codex';
@@ -426,6 +429,343 @@ describe('queue: the session runs outside the shared app-server', () => {
 	});
 });
 
+describe('by folder: the newest session there', () => {
+	const OLD = '00000000-0000-7000-8000-00000000000a';
+	const NEW = '00000000-0000-7000-8000-00000000000b';
+
+	/** A folder whose sessions (newest first) and queues change as the test goes. */
+	function folder(sessions: { id: string; name?: string; parentThreadId?: string }[]) {
+		const queues = new Map<string, any[]>();
+		const of = (id: string) => queues.get(id) ?? [];
+		let next = 0;
+		const app = server('notLoaded', {
+			'thread/list': () => ({ data: sessions }),
+			'thread/queue/list': (p) => ({ data: of(p.threadId) }),
+			'thread/queue/add': (p) => {
+				const entry = { id: `q-${++next}`, clientUserMessageId: p.clientUserMessageId, input: p.input };
+				queues.set(p.threadId, [...of(p.threadId), entry]);
+				return { queuedSubmission: entry };
+			},
+			'thread/queue/delete': (p) => {
+				const before = of(p.threadId);
+				const after = before.filter((e) => e.id !== p.queuedSubmissionId);
+				queues.set(p.threadId, after);
+				return { deleted: after.length < before.length };
+			}
+		});
+		return { app, sessions, queues, of };
+	}
+
+	const nudge = (id: string, body: string) => ({ id, clientUserMessageId: `${NUDGE_ID_PREFIX}${id}`, input: [{ type: 'text', text: body }] });
+
+	it('rings the newest session, even when an older one has the name', async () => {
+		const f = folder([{ id: NEW, name: 'Another name' }, { id: OLD, name: 'example' }]);
+		const { doorbell } = bell({ cwd: '/work/agent', connectDaemon: async () => f.app });
+
+		doorbell.ring('From the owner: hi');
+		await doorbell.flush();
+
+		expect(f.of(NEW)).toHaveLength(1);
+		expect(f.of(OLD)).toHaveLength(0);
+		const [list] = f.app.sent('thread/list');
+		expect(list).toMatchObject({ cwd: '/work/agent', sortKey: 'recency_at' });
+		expect(list.sourceKinds).not.toContain('exec');
+	});
+
+	it('leaves sub-agents out', async () => {
+		const f = folder([{ id: OLD, parentThreadId: NEW }, { id: NEW }]);
+		const { doorbell } = bell({ cwd: '/work/agent', connectDaemon: async () => f.app });
+
+		doorbell.ring('x');
+		await doorbell.flush();
+
+		expect(f.of(NEW)).toHaveLength(1);
+	});
+
+	it('moves a waiting nudge when a fresh session starts before it is read', async () => {
+		const f = folder([{ id: OLD, name: 'example' }]);
+		const { doorbell, timers } = bell({ cwd: '/work/agent', connectDaemon: async () => f.app });
+		doorbell.ring('From the owner: hi');
+		await doorbell.flush();
+		expect(timers.live().map((t) => t.ms)).toContain(SWEEP_MS);
+
+		f.sessions.unshift({ id: NEW });
+		await doorbell.sweep();
+		await doorbell.flush();
+
+		expect(f.of(OLD)).toHaveLength(0);
+		expect(text(f.of(NEW)[0])).toBe(`From the owner: hi ${CODEX_SUFFIX}`);
+	});
+
+	it('at start, collects what an earlier run left in closed sessions, and only its own', async () => {
+		const f = folder([{ id: NEW }, { id: OLD }]);
+		const typed = { id: 'q-t', clientUserMessageId: 'tui-1', input: [{ type: 'text', text: 'do it' }] };
+		f.queues.set(OLD, [typed, nudge('q-o', `12 new dashboard events. Latest: x ${CODEX_SUFFIX_MANY}`)]);
+		const { doorbell, timers } = bell({ cwd: '/work/agent', connectDaemon: async () => f.app });
+
+		doorbell.start();
+		expect(timers.live().map((t) => t.ms)).toEqual([0]);
+		await doorbell.sweep();
+		await doorbell.flush();
+
+		expect(f.of(OLD)).toEqual([typed]);
+		expect(text(f.of(NEW)[0])).toMatch(/^12 new dashboard events\./);
+	});
+
+	it('leaves a nudge alone that is waiting in the newest session, and looks again later', async () => {
+		const f = folder([{ id: NEW }, { id: OLD }]);
+		f.queues.set(NEW, [nudge('q-n', `hi ${CODEX_SUFFIX}`)]);
+		const { doorbell, timers } = bell({ cwd: '/work/agent', connectDaemon: async () => f.app });
+
+		await doorbell.sweep();
+
+		expect(f.app.sent('thread/queue/delete')).toHaveLength(0);
+		expect(doorbell.waiting).toBe(0);
+		expect(timers.live().map((t) => t.ms)).toEqual([SWEEP_MS]);
+	});
+
+	it('stops looking once nothing waits, and never sweeps by name', async () => {
+		const f = folder([{ id: NEW }]);
+		const byFolder = bell({ cwd: '/work/agent', connectDaemon: async () => f.app });
+		await byFolder.doorbell.sweep();
+		expect(byFolder.timers.live()).toHaveLength(0);
+
+		const byName = bell({ connectDaemon: async () => f.app });
+		byName.doorbell.start();
+		expect(byName.timers.live()).toHaveLength(0);
+	});
+
+	it('works without the shared app-server, and closes the private one', async () => {
+		const f = folder([{ id: NEW }, { id: OLD }]);
+		f.queues.set(OLD, [nudge('q-o', `hi ${CODEX_SUFFIX}`)]);
+		const { doorbell } = bell({ cwd: '/work/agent', connectLocal: async () => f.app });
+
+		await doorbell.sweep();
+
+		expect(f.app.closed).toBe(true);
+		expect(f.of(OLD)).toHaveLength(0);
+		expect(text(f.of(NEW)[0])).toBe(`hi ${CODEX_SUFFIX}`);
+	});
+
+	it('orders by when a person last used a session, not by when a turn last ended', async () => {
+		const f = folder([]);
+		const daemon = f.app as any;
+		daemon.handlers['thread/list'] = (p: any) => ({ data: p.sortKey === 'recency_at' ? [{ id: NEW }, { id: OLD }] : [{ id: OLD }, { id: NEW }] });
+		const { doorbell } = bell({ cwd: '/work/agent', connectDaemon: async () => f.app });
+
+		doorbell.ring('x');
+		await doorbell.flush();
+		await doorbell.sweep();
+
+		expect(f.of(NEW)).toHaveLength(1);
+		expect(f.of(OLD)).toHaveLength(0);
+	});
+
+	it('falls back to updated_at on a Codex without recency_at', async () => {
+		const f = folder([]);
+		(f.app as any).handlers['thread/list'] = (p: any) => {
+			if (p.sortKey === 'recency_at') throw new RpcError('Invalid request: unknown variant `recency_at`', -32600);
+			return { data: [{ id: NEW }] };
+		};
+		const { doorbell } = bell({ cwd: '/work/agent', connectDaemon: async () => f.app });
+
+		doorbell.ring('x');
+		await doorbell.flush();
+
+		expect(f.of(NEW)).toHaveLength(1);
+	});
+
+	it('finds a session nothing was typed in yet, which the list leaves out', async () => {
+		const loaded: Record<string, object> = {
+			[OLD]: { id: OLD, cwd: '/work/agent', source: 'cli', recencyAt: 100 },
+			[NEW]: { id: NEW, cwd: '/work/agent', source: 'cli', createdAt: 200, recencyAt: null },
+			elsewhere: { id: 'elsewhere', cwd: '/work/other', source: 'cli', createdAt: 300 },
+			side: { id: 'side', cwd: '/work/agent', source: 'cli', createdAt: 300, parentThreadId: null, attachedToThreadId: NEW },
+			helper: { id: 'helper', cwd: '/work/agent', source: { subAgent: 'review' }, createdAt: 300 },
+			gone: {}
+		};
+		const daemon = server('idle', {
+			'thread/list': () => ({ data: [loaded[OLD]] }),
+			'thread/loaded/list': () => ({ data: Object.keys(loaded) }),
+			'thread/read': (p) => {
+				if (p.threadId === 'gone') throw new RpcError('thread not found', -32600);
+				return { thread: { ...loaded[p.threadId], status: { type: 'idle' } } };
+			}
+		});
+		const { doorbell } = bell({ cwd: '/work/agent', connectDaemon: async () => daemon });
+
+		doorbell.ring('x');
+		await doorbell.flush();
+
+		expect(daemon.sent('turn/start').map((p) => p.threadId)).toEqual([NEW]);
+	});
+
+	it('loses nothing when taking a nudge back gets no answer', async () => {
+		const f = folder([{ id: NEW }, { id: OLD }]);
+		f.queues.set(OLD, [nudge('q-o', `hi ${CODEX_SUFFIX}`)]);
+		(f.app as any).handlers['thread/queue/delete'] = () => {
+			f.queues.set(OLD, []);
+			throw new RpcError('timed out', null, true);
+		};
+		const { doorbell } = bell({ cwd: '/work/agent', connectDaemon: async () => f.app });
+
+		await doorbell.sweep();
+
+		expect(text(f.of(NEW)[0])).toBe(`hi ${CODEX_SUFFIX}`);
+	});
+
+	it.each([
+		['refused', new RpcError('no', -32000)],
+		['unanswered', new RpcError('timed out', null, true)]
+	])('rings once for a nudge that cannot be taken back (%s)', async (_name, problem) => {
+		const f = folder([{ id: NEW }, { id: OLD }]);
+		f.queues.set(OLD, [nudge('q-o', `hi ${CODEX_SUFFIX}`)]);
+		const take = (f.app as any).handlers['thread/queue/delete'];
+		(f.app as any).handlers['thread/queue/delete'] = () => {
+			throw problem;
+		};
+		const { doorbell } = bell({
+			cwd: '/work/agent',
+			connectDaemon: async () => {
+				f.app.closed = false;
+				return f.app;
+			}
+		});
+
+		for (let i = 0; i < 4; i++) await doorbell.sweep();
+		expect(f.of(NEW).map(text)).toEqual([`hi ${CODEX_SUFFIX}`]);
+
+		(f.app as any).handlers['thread/queue/delete'] = take;
+		await doorbell.sweep();
+		expect(f.of(OLD)).toHaveLength(0);
+		expect(f.of(NEW).map(text)).toEqual([`hi ${CODEX_SUFFIX}`]);
+	});
+
+	it('stops ringing for a moved nudge after a few tries without an answer', async () => {
+		const f = folder([{ id: NEW }, { id: OLD }]);
+		f.queues.set(OLD, [nudge('q-o', `hi ${CODEX_SUFFIX}`)]);
+		(f.app as any).handlers['thread/queue/add'] = () => {
+			throw new RpcError('timed out', null, true);
+		};
+		const { doorbell } = bell({
+			cwd: '/work/agent',
+			connectDaemon: async () => {
+				f.app.closed = false;
+				return f.app;
+			}
+		});
+
+		for (let i = 0; i < 6; i++) await doorbell.sweep();
+
+		expect(f.app.sent('thread/queue/add')).toHaveLength(MOVE_TRIES);
+	});
+
+	it('keeps the connection it opened when the first one dropped mid-move', async () => {
+		const first = folder([{ id: NEW }, { id: OLD }]);
+		first.queues.set(OLD, [nudge('q-o', `hi ${CODEX_SUFFIX}`)]);
+		const list = (first.app as any).handlers['thread/queue/list'];
+		(first.app as any).handlers['thread/queue/list'] = (p: any) => {
+			const found = list(p);
+			first.app.closed = true;
+			return found;
+		};
+		(first.app as any).handlers['thread/queue/delete'] = () => {
+			throw new RpcError('the app-server connection is closed', null);
+		};
+		const second = folder([{ id: NEW }, { id: OLD }]);
+		const servers = [first.app, second.app];
+		const { doorbell } = bell({ cwd: '/work/agent', connectDaemon: async () => servers.shift()! });
+
+		await doorbell.sweep();
+		expect(second.of(NEW)).toHaveLength(1);
+		doorbell.stop();
+
+		expect(second.app.closed).toBe(true);
+	});
+
+	it('leaves a nudge where it is when the newest session cannot be rung', async () => {
+		const f = folder([{ id: NEW }, { id: OLD }]);
+		f.queues.set(OLD, [nudge('q-o', `hi ${CODEX_SUFFIX}`)]);
+		(f.app as any).handlers['thread/queue/add'] = () => {
+			throw new RpcError('no', -32000);
+		};
+		const { doorbell, timers } = bell({ cwd: '/work/agent', connectDaemon: async () => f.app });
+
+		await doorbell.sweep();
+
+		expect(f.of(OLD)).toHaveLength(1);
+		expect(timers.live().map((t) => t.ms)).toEqual([SWEEP_MS]);
+	});
+
+	it('moves a nudge with its own words, not those of a later event', async () => {
+		const f = folder([{ id: NEW }, { id: OLD }]);
+		const { doorbell } = bell({ cwd: '/work/agent', connectDaemon: async () => f.app });
+		doorbell.ring('event B');
+		await doorbell.flush();
+		f.queues.set(NEW, []);
+		f.queues.set(OLD, [nudge('q-o', `event A ${CODEX_SUFFIX}`)]);
+
+		await doorbell.sweep();
+
+		expect(text(f.of(NEW)[0])).toBe(`event A ${CODEX_SUFFIX}`);
+	});
+
+	it('asks the installed Codex when the shared app-server is too old for the queue', async () => {
+		const old = server('notLoaded', {
+			'thread/queue/list': () => {
+				throw new RpcError('Invalid request: unknown variant `thread/queue/list`', -32600);
+			}
+		});
+		const f = folder([{ id: NEW }, { id: OLD }]);
+		f.queues.set(OLD, [nudge('q-o', `hi ${CODEX_SUFFIX}`)]);
+		(old as any).handlers['thread/list'] = () => ({ data: f.sessions });
+		const { doorbell } = bell({ cwd: '/work/agent', connectDaemon: async () => old, connectLocal: async () => f.app });
+
+		await doorbell.sweep();
+
+		expect(f.of(OLD)).toHaveLength(0);
+		expect(f.of(NEW)).toHaveLength(1);
+	});
+
+	it('gives up sweeping when no Codex here has a queue', async () => {
+		const old = () =>
+			server('notLoaded', {
+				'thread/queue/list': () => {
+					throw new RpcError('Invalid request: unknown variant `thread/queue/list`', -32600);
+				}
+			});
+		const { doorbell, timers } = bell({ cwd: '/work/agent', connectDaemon: async () => old(), connectLocal: async () => old() });
+
+		await doorbell.sweep();
+
+		expect(timers.live()).toHaveLength(0);
+	});
+
+	it('keeps going when a sweep fails', async () => {
+		const { doorbell, timers, logs } = bell({ cwd: '/work/agent' });
+
+		await doorbell.sweep();
+
+		expect(logs.some((l) => l.includes('could not check older'))).toBe(true);
+		expect(timers.live().map((t) => t.ms)).toEqual([SWEEP_MS]);
+	});
+
+	it('never rings by name through codex queue', async () => {
+		const runCli = vi.fn();
+		const { doorbell } = bell({ cwd: '/work/agent', runCli });
+
+		doorbell.ring('x');
+		await doorbell.flush();
+
+		expect(runCli).not.toHaveBeenCalled();
+		expect(doorbell.waiting).toBe(1);
+	});
+
+	it('takes the folder as an absolute path', () => {
+		expect(realFolder('/no/such/dir/')).toBe('/no/such/dir');
+	});
+});
+
 describe('CLI: no app-server at all', () => {
 	it('uses codex queue when the app-server cannot be reached', async () => {
 		const runCli = vi.fn(async () => ({ code: 0, stderr: '' }));
@@ -512,6 +852,24 @@ describe('CLI: no app-server at all', () => {
 		await doorbell.flush();
 
 		expect(logs).toContain('codex queue failed: spawn codex ENOENT');
+	});
+});
+
+describe('a Codex without queue calls', () => {
+	it('is told by the words Codex really uses, and rung through codex queue', async () => {
+		const old = server('notLoaded', {
+			'thread/queue/list': () => {
+				throw new RpcError('Invalid request: unknown variant `thread/queue/list`', -32600);
+			}
+		});
+		const runCli = vi.fn(async () => ({ code: 0, stderr: '' }));
+		const { doorbell, routes } = bell({ connectLocal: async () => old, runCli });
+
+		doorbell.ring('x');
+		await doorbell.flush();
+
+		expect(runCli).toHaveBeenCalledTimes(1);
+		expect(routes).toEqual([['cli', 1]]);
 	});
 });
 

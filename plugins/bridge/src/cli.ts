@@ -25,12 +25,12 @@
  */
 import { parseArgs } from 'node:util';
 import { basename, dirname, join, resolve } from 'node:path';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, statSync } from 'node:fs';
 import { safeTransport, sameOrigin, Store, writeSecret, type Resolved } from './store';
 import { startPairing, waitForPairing } from './pair';
 import { channelIsLive, CLAIM_EVERY_MS } from './claim';
 import { runMonitor } from './monitor';
-import { runDoorbell } from './codex';
+import { realFolder, runDoorbell } from './codex';
 import { installDoorbell } from './codex-install';
 import { parseEndpoint } from './codex-rpc';
 import { homedir } from 'node:os';
@@ -475,6 +475,7 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			from: { type: 'string' },
 			note: { type: 'string' },
 			thread: { type: 'string' },
+			cwd: { type: 'string' },
 			remote: { type: 'string' },
 			'token-file': { type: 'string' },
 			about: { type: 'string' },
@@ -491,11 +492,17 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 	if (command === 'codex') {
 		/* c8 ignore start -- the process wrapper; what it calls is tested. */
 		const thread = values.thread?.trim();
+		const cwd = values.cwd?.trim() ? realFolder(values.cwd.trim()) : undefined;
 		const remote = values.remote?.trim() || undefined;
 		if (!thread || (sub && sub !== 'install')) {
 			process.stderr.write(
-				'Usage: feed.mjs codex [install] --thread <codex session name> [--url <dashboard>] [--token-file <file>] [--remote unix://PATH|ws://host:port] [--force]\n'
+				'Usage: feed.mjs codex [install] --thread <codex session name> [--cwd <folder: ring its newest session>] [--url <dashboard>] [--token-file <file>] [--remote unix://PATH|ws://host:port] [--force]\n'
 			);
+			return 2;
+		}
+		// A running service waits for a folder that is not there yet; a new one is most likely mistyped.
+		if (values.cwd !== undefined && (!cwd || (sub === 'install' && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()))) {
+			process.stderr.write(`agent-dashboard doorbell: --cwd needs a folder that exists${cwd ? `, and ${cwd} does not` : ''}\n`);
 			return 2;
 		}
 		if (remote && !parseEndpoint(remote, env)) {
@@ -515,6 +522,7 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 				done = installDoorbell(
 					{
 						thread,
+						cwd,
 						url: found.url,
 						remote,
 						node: process.execPath,
@@ -535,8 +543,8 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			);
 			return 0;
 		}
-		process.stderr.write(`agent-dashboard doorbell: ringing Codex session "${thread}" for ${found.url}\n`);
-		await runDoorbell({ baseUrl: found.url, token: found.token, thread, remote });
+		process.stderr.write(`agent-dashboard doorbell: ringing ${cwd ? `the newest Codex session in ${cwd}` : `Codex session "${thread}"`} for ${found.url}\n`);
+		await runDoorbell({ baseUrl: found.url, token: found.token, thread, cwd, remote });
 		return 0;
 		/* c8 ignore stop */
 	}

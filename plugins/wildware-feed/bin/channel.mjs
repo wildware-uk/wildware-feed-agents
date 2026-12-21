@@ -17650,7 +17650,7 @@ async function main(env2 = process.env, token = () => env2.AGENT_DASHBOARD_TOKEN
 }
 
 // src/cli.ts
-import { readFileSync as readFileSync3, rmSync as rmSync2 } from "node:fs";
+import { readFileSync as readFileSync3, rmSync as rmSync2, statSync } from "node:fs";
 
 // src/store.ts
 import { createHash } from "node:crypto";
