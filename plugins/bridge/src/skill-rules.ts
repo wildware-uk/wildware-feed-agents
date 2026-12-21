@@ -34,7 +34,16 @@ export function nameProblem(name: unknown): string | null {
 	return null;
 }
 
+/**
+ * Files a computer makes by itself, when a folder is opened or a script in it is run. They never
+ * count as somebody's work, so a skill can't hold one either: it would seem changed ever after.
+ */
+const LITTER = ['.ds_store', 'thumbs.db', 'desktop.ini', '__pycache__'];
+export const isLitter = (name: string) => LITTER.includes(name.toLowerCase());
+
 function pathProblem(path: unknown): string | null {
+	const litter = typeof path === 'string' && path.split('/').find((part) => isLitter(part) && !part.startsWith('.'));
+	if (litter) return `the path ${JSON.stringify(path.slice(0, 200))} is not allowed: computers make ${litter} by themselves, so it can't be part of a skill`;
 	const fine =
 		typeof path === 'string' &&
 		path.length <= 200 &&

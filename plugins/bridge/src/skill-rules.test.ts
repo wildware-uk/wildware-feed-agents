@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { digestOf, nameProblem, skillProblem, type SkillFile } from './skill-rules';
+import { digestOf, isLitter, nameProblem, skillProblem, type SkillFile } from './skill-rules';
 
 /** What a shared skill may hold, checked again here whatever the server says. */
 const md = (extra = '', body = 'Do the thing.\n', name = 'deploy-notes') =>
@@ -42,6 +42,18 @@ describe('files', () => {
 			expect(problem([file('SKILL.md', md()), file(path)])).toMatch(/path/);
 		}
 	);
+
+	it.each(['desktop.ini', 'a/Desktop.INI', 'Thumbs.db', 'a/THUMBS.DB', '__pycache__/run.pyc', 'a/__PyCache__/x', '.DS_Store', 'a/.ds_store'])(
+		'refuses %j, which computers make by themselves and an edit check passes over',
+		(path) => {
+			expect(problem([file('SKILL.md', md()), file(path)])).toMatch(/path/);
+			expect(path.split('/').some(isLitter)).toBe(true);
+		}
+	);
+
+	it('takes a path that only looks like one of those', () => {
+		expect(problem([file('SKILL.md', md()), file('thumbs.db.md'), file('pycache/run.py'), file('my-desktop.ini')])).toBe(null);
+	});
 
 	it('refuses two paths equal but for case, and a file that is also a folder', () => {
 		expect(problem([file('SKILL.md', md()), file('skill.MD')])).toMatch(/case/);

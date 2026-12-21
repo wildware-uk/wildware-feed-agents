@@ -17655,7 +17655,11 @@ function nameProblem(name) {
   }
   return null;
 }
+var LITTER = [".ds_store", "thumbs.db", "desktop.ini", "__pycache__"];
+var isLitter = (name) => LITTER.includes(name.toLowerCase());
 function pathProblem(path) {
+  const litter = typeof path === "string" && path.split("/").find((part) => isLitter(part) && !part.startsWith("."));
+  if (litter) return `the path ${JSON.stringify(path.slice(0, 200))} is not allowed: computers make ${litter} by themselves, so it can't be part of a skill`;
   const fine = typeof path === "string" && path.length <= 200 && path.split("/").every((part) => /^[A-Za-z0-9._-]+$/.test(part) && !part.startsWith("."));
   return fine ? null : `the path ${JSON.stringify(String(path).slice(0, 200))} is not allowed: only A-Z a-z 0-9 . _ - between slashes, and nothing starting with a dot`;
 }
@@ -17740,10 +17744,13 @@ function digestOf(files) {
 var MARKER = ".wildware-feed.json";
 var WORK = ".wildware-feed";
 var STALE_LOCK_MS = 6e4;
+var CLOCK_SLIP_MS = 5e3;
 var REQUEST_MS = 15e3;
 var SYNC_MS = 6e4;
 var AT_ONCE = 6;
-var LITTER = /* @__PURE__ */ new Set([".DS_Store", "Thumbs.db", "desktop.ini", "__pycache__"]);
+var FETCH_SHARE = 0.6;
+var PAUSE_MS = 6e4;
+var LONGEST_PAUSE_MS = 10 * 6e4;
 var quietly = (read) => {
   try {
     return read();
@@ -17790,6 +17797,19 @@ function skillsOff(env2 = process.env) {
 }
 var Problem = class extends Error {
 };
+var Pause = class extends Problem {
+  constructor(ms) {
+    super(`the dashboard asked for a pause, so try again in ${inWords(ms)}`);
+    this.ms = ms;
+  }
+  ms;
+};
+var inWords = (ms) => ms > 9e4 ? `${Math.ceil(ms / 6e4)} minutes` : ms >= 6e4 ? "a minute" : `${Math.ceil(ms / 1e3)} seconds`;
+function pauseAsked(header) {
+  const value = header?.trim() ?? "";
+  const ms = /^\d+$/.test(value) ? Number(value) * 1e3 : Date.parse(value) - Date.now();
+  return Number.isNaN(ms) ? PAUSE_MS : Math.min(Math.max(ms, 1e3), LONGEST_PAUSE_MS);
+}
 var place2 = (baseUrl) => baseUrl.replace(/\/+$/, "");
 async function ask(options, path, init = {}) {
   const left = Math.min(REQUEST_MS, (options.deadline ?? Infinity) - Date.now());
@@ -17807,9 +17827,10 @@ async function ask(options, path, init = {}) {
     throw new Problem(limit.aborted ? "the dashboard took too long to answer" : "the dashboard can't be reached");
   }
 }
-function refusal(status) {
+function refusal({ status, headers }) {
   if (status === 404) return new Problem("this dashboard has no shared skills yet (it may need an update)");
   if (status === 401 || status === 403) return new Problem("the dashboard refused this token");
+  if (status === 429) return new Pause(pauseAsked(headers.get("retry-after")));
   return new Problem(`the dashboard answered ${status}`);
 }
 var isListed = (s) => {
@@ -17820,7 +17841,7 @@ async function readLibrary(options) {
   const cache = options.cache ?? {};
   const response = await ask(options, "", { headers: cache.etag ? { "if-none-match": cache.etag } : {} });
   if (response.status === 304 && cache.library) return cache.library;
-  if (response.status !== 200) throw refusal(response.status);
+  if (response.status !== 200) throw refusal(response);
   const body = await response.json().catch(() => null);
   if (typeof body?.team !== "string" || !body.team || !Array.isArray(body.skills) || !body.skills.every(isListed)) {
     throw new Problem("the dashboard's answer made no sense");
@@ -17835,7 +17856,7 @@ async function readSkill(options, name) {
   try {
     const response = await ask(options, `/${encodeURIComponent(name)}`);
     if (response.status === 404) return failed("it was gone by the time it was fetched");
-    if (response.status !== 200) return failed(refusal(response.status).message);
+    if (response.status !== 200) throw refusal(response);
     const body = await response.json().catch(() => null);
     if (!isListed(body) || body.name !== name || !Array.isArray(body.files)) return failed("the dashboard's answer made no sense");
     const { version: version2, digest, description, files: sent } = body;
@@ -17845,6 +17866,7 @@ async function readSkill(options, name) {
     if (digestOf(files) !== digest) return refused("its files don't match the fingerprint sent with them");
     return { name, version: version2, digest, files };
   } catch (error2) {
+    if (error2 instanceof Pause) throw error2;
     return failed(error2 instanceof Problem ? error2.message : "it could not be read");
   }
 }
@@ -17854,7 +17876,7 @@ function readFolder(dir, ignore, flags) {
   const walk = (prefix) => {
     for (const entry of readdirSync(join2(dir, prefix), { withFileTypes: true })) {
       const path = prefix + entry.name;
-      if (LITTER.has(entry.name) || !prefix && (entry.name === MARKER || ignore(entry.name))) continue;
+      if (isLitter(entry.name) || !prefix && (entry.name === MARKER || ignore(entry.name))) continue;
       if (entry.name.startsWith(".")) return `${path} starts with a dot, and a shared skill can't hold hidden files`;
       if (entry.isDirectory()) {
         const problem2 = walk(`${path}/`);
@@ -17881,56 +17903,43 @@ function readMarker(folder) {
   const good = typeof m?.dashboard === "string" && typeof m.team === "string" && Number.isInteger(m.version) && typeof m.digest === "string" && (m.executable === void 0 || Array.isArray(m.executable));
   return good ? m : null;
 }
-function look(folder, from) {
+function look(folder, team) {
   const entry = linkOrFile(folder);
   if (!entry) return { kind: "absent" };
   if (entry.isSymbolicLink()) return { kind: "link" };
   if (!entry.isDirectory() || !linkOrFile(join2(folder, MARKER))) return { kind: "own" };
   const marker = readMarker(folder);
   if (!marker) return { kind: "marker" };
-  if (from && (marker.dashboard !== from.dashboard || marker.team !== from.team)) return { kind: "other", marker };
+  if (marker.name !== basename(folder)) return { kind: "own" };
+  if (team !== null && marker.team !== team) return { kind: "other", marker };
   const read = readFolder(folder, () => false, marker.executable);
   const digest = "files" in read ? digestOf(read.files) : void 0;
   return { kind: digest === marker.digest ? "clean" : "edited", marker, digest };
 }
-function planFolder(folder, real, from, wanted, refused) {
-  const plans = [];
-  for (const { name, version: version2, digest } of wanted.values()) {
-    const why = refused.get(name);
-    if (why) {
-      plans.push({ name, version: version2, state: "refused", why });
-      continue;
-    }
-    const at = join2(real, name);
-    const local = look(at, from);
-    if (inLegacy(folder, at, name)) {
-      plans.push({ name, version: version2, state: local.kind === "edited" ? "edited" : "own", act: local.kind === "clean" ? "remove" : void 0 });
-    } else if (local.kind === "absent") {
-      plans.push({ name, version: version2, state: "new", act: "write" });
-    } else if ((local.kind === "clean" || local.kind === "edited") && local.digest === digest) {
-      const noted = local.marker.version === version2 && local.kind === "clean";
-      plans.push({ name, version: version2, state: "same", act: noted ? void 0 : "mark" });
-    } else if (local.kind === "clean") {
-      plans.push({ name, version: version2, state: "updated", act: "write" });
-    } else {
-      plans.push({ name, version: version2, state: local.kind });
-    }
+function planShared(folder, real, team, { name, version: version2, digest }) {
+  const at = join2(real, name);
+  const local = look(at, team);
+  if (inLegacy(folder, at, name)) {
+    return { name, version: version2, state: local.kind === "edited" ? "edited" : "own", act: local.kind === "clean" ? "remove" : void 0 };
   }
-  for (const name of quietly(() => readdirSync(real)) ?? []) {
-    if (wanted.has(name) || nameProblem(name)) continue;
-    const local = look(join2(real, name), from);
-    if (local.kind === "clean") plans.push({ name, state: "removed", act: "remove" });
-    if (local.kind === "edited") plans.push({ name, state: "edited", why: "it is no longer shared" });
+  if (local.kind === "absent") return { name, version: version2, state: "new", act: "write" };
+  if ((local.kind === "clean" || local.kind === "edited") && local.digest === digest) {
+    const noted = local.marker.version === version2 && local.kind === "clean";
+    return { name, version: version2, state: "same", act: noted ? void 0 : "mark" };
   }
-  return plans.sort((a, b) => a.name < b.name ? -1 : 1);
+  if (local.kind === "clean") return { name, version: version2, state: "updated", act: "write" };
+  return { name, version: version2, state: local.kind };
+}
+function planUnshared(real, team, name) {
+  const { kind } = look(join2(real, name), team);
+  if (kind === "clean") return { name, state: "removed", act: "remove" };
+  return kind === "edited" ? { name, state: "edited", why: "it is no longer shared" } : null;
 }
 function inLegacy(folder, ours, name) {
   if (!folder.legacy) return false;
   const theirs = quietly(() => realpathSync(join2(folder.legacy, name)));
   return theirs !== null && theirs !== ours && existsSync(join2(theirs, SKILL_MD));
 }
-var LostLock = class extends Error {
-};
 async function takeLock(real, until) {
   const work = join2(real, WORK);
   const path = join2(work, "lock");
@@ -17943,21 +17952,22 @@ async function takeLock(real, until) {
     else if (!at.isDirectory()) throw new Problem(`${work} is not a folder, so there is nowhere safe to work`);
     try {
       writeFileSync2(path, id, { flag: "wx" });
+      const held = () => quietly(() => readFileSync2(path, "utf8")) === id;
       const check = () => {
-        if (quietly(() => readFileSync2(path, "utf8")) !== id) throw new LostLock();
+        if (!held()) throw new Error("another session took the lock");
         utimesSync(path, /* @__PURE__ */ new Date(), /* @__PURE__ */ new Date());
       };
       const release = () => {
-        if (quietly(() => readFileSync2(path, "utf8")) === id) quietly(() => rmSync(path));
+        if (held()) quietly(() => rmSync(path));
         quietly(() => rmdirSync(work));
       };
-      return { check, release };
+      return { held, check, release };
     } catch (error2) {
       const code = error2.code;
       if (code !== "EEXIST" && code !== "ENOENT") throw error2;
     }
-    const held = linkOrFile(path);
-    if (held && Date.now() - held.mtimeMs > STALE_LOCK_MS) {
+    const age = Date.now() - (linkOrFile(path)?.mtimeMs ?? Date.now());
+    if (age > STALE_LOCK_MS || age < -CLOCK_SLIP_MS) {
       const aside = `${path}-${id}`;
       quietly(() => renameSync(path, aside));
       quietly(() => rmSync(aside));
@@ -17967,19 +17977,25 @@ async function takeLock(real, until) {
     await new Promise((r) => setTimeout(r, 25));
   }
 }
-function recover(real) {
+function recover(real, check) {
   const work = join2(real, WORK);
+  let back = false;
+  check();
   for (const run of readdirSync(work)) {
     const at = join2(work, run);
     if (run.startsWith("new-") || run.startsWith("lock-")) rmSync(at, { recursive: true, force: true });
     if (!run.startsWith("old-") || !linkOrFile(at)?.isDirectory()) continue;
     for (const name of readdirSync(at)) {
       const kept = join2(at, name);
-      if (!nameProblem(name) && !linkOrFile(join2(real, name))) renameSync(kept, join2(real, name));
-      else if (look(kept, null).kind === "clean") rmSync(kept, { recursive: true, force: true });
+      check();
+      if (!nameProblem(name) && !linkOrFile(join2(real, name))) {
+        renameSync(kept, join2(real, name));
+        back = true;
+      } else if (look(kept, null).kind === "clean") rmSync(kept, { recursive: true, force: true });
     }
     quietly(() => rmdirSync(at));
   }
+  return back;
 }
 function writePlain(path, content, mode) {
   const file = openSync(path, "wx", mode);
@@ -17994,6 +18010,7 @@ function writePlain(path, content, mode) {
 var markerFor = (from, skill, executable) => `${JSON.stringify(
   {
     about: "A shared skill, kept current by Wildware Feed. If you change it, it is left alone until you push it.",
+    name: skill.name,
     ...from,
     version: skill.version,
     digest: skill.digest,
@@ -18004,9 +18021,13 @@ var markerFor = (from, skill, executable) => `${JSON.stringify(
 )}
 `;
 function writeSkill(folder, skill, from) {
+  const made = /* @__PURE__ */ new Set();
   const makeFolder = (path) => {
-    mkdirSync2(path, { recursive: true });
-    for (let at = path; at.length >= folder.length; at = dirname(at)) chmodSync(at, 493);
+    if (made.has(path)) return;
+    if (path !== folder) makeFolder(dirname(path));
+    mkdirSync2(path);
+    chmodSync(path, 493);
+    made.add(path);
   };
   makeFolder(folder);
   let honest = true;
@@ -18019,32 +18040,34 @@ function writeSkill(folder, skill, from) {
   const flags = honest ? void 0 : skill.files.filter((f) => f.executable).map((f) => f.path);
   writePlain(join2(folder, MARKER), markerFor(from, skill, flags), 420);
 }
-function carryOut(plan, real, run, from, skill) {
+function carryOut(plan, real, run, from, skill, lock) {
   const target = join2(real, plan.name);
-  const work = join2(real, WORK);
+  const fresh = join2(real, WORK, `new-${run}`, plan.name);
+  const aside = join2(real, WORK, `old-${run}`, plan.name);
   if (plan.act === "mark") {
-    const fresh2 = join2(work, `new-${run}`);
-    mkdirSync2(fresh2, { recursive: true });
-    writePlain(join2(fresh2, plan.name), markerFor(from, skill, readMarker(target)?.executable), 420);
-    renameSync(join2(fresh2, plan.name), join2(target, MARKER));
+    writePlain(fresh, markerFor(from, skill, readMarker(target)?.executable), 420);
+    lock.check();
+    renameSync(fresh, join2(target, MARKER));
     return plan.state;
   }
-  const fresh = join2(work, `new-${run}`, plan.name);
-  const aside = join2(work, `old-${run}`, plan.name);
-  if (plan.act === "write") writeSkill(fresh, skill, from);
+  if (plan.act === "write") {
+    writeSkill(fresh, skill, from);
+    if (look(fresh, from.team).kind !== "clean") throw new Problem("it did not read back the way it was written");
+  }
   if (linkOrFile(target)) {
-    mkdirSync2(dirname(aside), { recursive: true });
+    lock.check();
     renameSync(target, aside);
-    if (look(aside, from).kind !== "clean") {
+    if (look(aside, from.team).kind !== "clean") {
       renameSync(aside, target);
       return "edited";
     }
   }
   if (plan.act === "write") {
     try {
+      lock.check();
       renameSync(fresh, target);
     } catch (error2) {
-      if (linkOrFile(aside)) renameSync(aside, target);
+      if (linkOrFile(aside) && !linkOrFile(target)) renameSync(aside, target);
       throw error2;
     }
   }
@@ -18062,7 +18085,8 @@ async function syncSkills(options) {
   try {
     return await sync({ ...options, deadline: options.deadline ?? Date.now() + SYNC_MS });
   } catch (error2) {
-    return { ok: false, changed: false, again: false, items: [], problem: error2 instanceof Problem ? error2.message : whyFailed(error2) };
+    const retryMs = error2 instanceof Pause ? error2.ms : void 0;
+    return { ok: false, changed: false, again: retryMs !== void 0, retryMs, items: [], problem: whyFailed(error2) };
   }
 }
 async function sync(options) {
@@ -18081,28 +18105,60 @@ async function sync(options) {
     const problem = nameProblem(skill.name) ?? (wanted.size > MAX_SKILLS ? `there are more than ${MAX_SKILLS} skills` : null);
     if (problem) refused.set(skill.name, problem);
   }
-  const planFor = (folder) => {
-    if (!folder.real) {
-      return [...wanted.values()].map(({ name, version: version2 }) => ({ name, version: version2, state: "failed", why: `${folder.dir} is a link to nothing` }));
-    }
-    const was = before.get(folder.dir);
-    return planFolder(folder, folder.real, from, wanted, refused).map((plan) => {
-      const moved = plan.act && markerText(join2(folder.real, plan.name)) !== (was.get(plan.name) ?? null);
-      return moved ? { ...plan, state: "busy", act: void 0 } : plan;
-    });
+  let late = false;
+  let pause;
+  const over = () => Date.now() >= options.deadline || options.signal?.aborted === true;
+  const breathe = () => new Promise((next) => setImmediate(next));
+  const waiting = ({ name, version: version2 }) => ({
+    name,
+    version: version2,
+    state: "busy",
+    why: pause ? "still to come: the dashboard asked for a pause" : late ? "still to come: time ran out" : void 0
+  });
+  const planOne = (folder, real, name) => {
+    const skill = wanted.get(name);
+    const why = refused.get(name);
+    if (skill && why) return { name, version: skill.version, state: "refused", why };
+    const plan = skill ? planShared(folder, real, from.team, skill) : planUnshared(real, from.team, name);
+    const moved = plan?.act && markerText(join2(real, name)) !== (before.get(folder.dir).get(name) ?? null);
+    return moved ? { ...plan, state: "busy", act: void 0 } : plan;
   };
-  const plans = new Map(folders.map((f) => [f, planFor(f)]));
+  const planAll = async (folder) => {
+    const { real } = folder;
+    if (!real) return [...wanted.values()].map(({ name, version: version2 }) => ({ name, version: version2, state: "failed", why: `${folder.dir} is a link to nothing` }));
+    const here = (quietly(() => readdirSync(real)) ?? []).filter((name) => !nameProblem(name));
+    const plans2 = [];
+    for (const name of [.../* @__PURE__ */ new Set([...wanted.keys(), ...here])].sort()) {
+      await breathe();
+      late ||= over();
+      const plan = !late ? planOne(folder, real, name) : wanted.has(name) ? waiting(wanted.get(name)) : null;
+      if (plan) plans2.push(plan);
+    }
+    return plans2;
+  };
+  const plans = /* @__PURE__ */ new Map();
+  for (const folder of folders) plans.set(folder, await planAll(folder));
   const needed = [...new Set([...plans.values()].flat().flatMap((p) => p.act === "write" ? [p.name] : []))];
   const fetched = /* @__PURE__ */ new Map();
-  await Promise.all(
-    Array.from({ length: AT_ONCE }, async () => {
-      for (let name = needed.shift(); name !== void 0; name = needed.shift()) fetched.set(name, await readSkill(options, name));
-    })
-  );
+  const fetchBy = Date.now() + Math.floor((options.deadline - Date.now()) * FETCH_SHARE);
+  const fetchSome = async () => {
+    while (needed.length && !pause && !late) {
+      const name = needed.shift();
+      try {
+        const got = await readSkill({ ...options, deadline: fetchBy }, name);
+        if (Date.now() >= fetchBy || options.signal?.aborted) late = true;
+        if (!late || !("state" in got && got.state === "failed")) fetched.set(name, got);
+      } catch (error2) {
+        if (!(error2 instanceof Pause)) throw error2;
+        if (!pause || error2.ms > pause.ms) pause = error2;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, fetchSome));
   const settle2 = (plan) => {
     if (plan.act !== "write") return plan;
     const skill = fetched.get(plan.name);
-    if (!skill) return { ...plan, state: "busy", act: void 0 };
+    if (!skill) return waiting(plan);
     if ("state" in skill) return { ...plan, ...skill, act: void 0 };
     return { ...plan, version: skill.version };
   };
@@ -18127,32 +18183,49 @@ async function sync(options) {
       }
       if (!lock) return give("busy");
       const run = randomBytes(6).toString("hex");
+      const mine = { fresh: join2(real, WORK, `new-${run}`), aside: join2(real, WORK, `old-${run}`) };
       try {
-        recover(real);
-        const now = planFor(folder).map(settle2);
+        if (recover(real, lock.check)) report.again = true;
+        mkdirSync2(mine.fresh);
+        mkdirSync2(mine.aside);
+        const done = [];
         let lost = false;
-        return now.map((plan) => {
-          if (!plan.act) return plan;
-          if (lost) return { ...plan, state: "busy" };
+        for (const pended of pending) {
+          if (!pended.act) {
+            done.push(pended);
+            continue;
+          }
+          await breathe();
+          if (lost || over()) {
+            late ||= !lost;
+            done.push(lost ? { ...pended, state: "busy" } : waiting(pended));
+            continue;
+          }
+          let plan = pended;
           try {
             lock.check();
-            const got = fetched.get(plan.name);
-            const skill = plan.act === "write" ? got : wanted.get(plan.name) ?? { name: plan.name, version: 0, digest: "" };
-            const state = carryOut(plan, real, run, from, skill);
-            report.changed ||= plan.act === "remove" && state === "own";
-            return { ...plan, state };
+            const now = planOne(folder, real, pended.name);
+            if (!now) continue;
+            plan = settle2(now);
+            if (plan.act) {
+              const got = fetched.get(plan.name);
+              const skill = plan.act === "write" ? got : wanted.get(plan.name) ?? { name: plan.name, version: 0, digest: "" };
+              const state = carryOut(plan, real, run, from, skill, lock);
+              report.changed ||= plan.act === "remove" && state === "own";
+              plan = { ...plan, state };
+            }
+            done.push(plan);
           } catch (error2) {
-            lost = error2 instanceof LostLock;
-            return lost ? { ...plan, state: "busy" } : { ...plan, state: "failed", why: whyFailed(error2) };
+            lost = !lock.held();
+            done.push(lost ? { ...plan, state: "busy" } : { ...plan, state: "failed", why: whyFailed(error2) });
           }
-        });
-      } catch (error2) {
-        return give("failed", whyFailed(error2));
-      } finally {
-        for (const mine of [`new-${run}`, `old-${run}`]) {
-          const at = join2(real, WORK, mine);
-          quietly(() => mine.startsWith("new") ? rmSync(at, { recursive: true, force: true }) : rmdirSync(at));
         }
+        return done;
+      } catch (error2) {
+        return lock.held() ? give("failed", whyFailed(error2)) : give("busy");
+      } finally {
+        quietly(() => rmSync(mine.fresh, { recursive: true, force: true }));
+        quietly(() => rmdirSync(mine.aside));
         lock.release();
       }
     }
@@ -18162,10 +18235,9 @@ async function sync(options) {
     const now = folder.real ? markers(folder.real) : was;
     return now.size !== was.size || [...now].some(([name, marker]) => was.get(name) !== marker);
   });
-  if (Date.now() >= options.deadline && report.items.some((i) => i.state === "failed" || i.state === "busy")) {
-    return { ...report, ok: false, again: true, problem: "it ran out of time" };
-  }
-  return report;
+  late ||= over() && report.items.some((i) => i.state === "failed" || i.state === "busy");
+  if (!late && !pause) return report;
+  return { ...report, ok: false, again: true, retryMs: pause?.ms, problem: late ? "it ran out of time" : void 0 };
 }
 function keepSkillsSynced(options) {
   const { settleMs = 2e3, everyMs = 10 * 6e4, log = () => {
@@ -18176,7 +18248,8 @@ function keepSkillsSynced(options) {
   let running = false;
   let wantedAgain = false;
   let said;
-  const soon = () => settleMs + Math.random() * settleMs;
+  let pausedUntil = 0;
+  const soon = () => settleMs + Math.random() * settleMs + Math.max(0, pausedUntil - Date.now());
   const after = (ms) => {
     clearTimeout(timer);
     if (stopped.signal.aborted) return;
@@ -18191,6 +18264,7 @@ function keepSkillsSynced(options) {
       if (report.problem && report.problem !== said && !stopped.signal.aborted) log(`shared skills not synced: ${report.problem}`);
       said = report.problem;
       wantedAgain ||= report.again;
+      pausedUntil = Date.now() + (report.retryMs ?? 0);
     }
     running = false;
     after(wantedAgain ? soon() : everyMs);

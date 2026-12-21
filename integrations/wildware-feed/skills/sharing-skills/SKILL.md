@@ -76,8 +76,8 @@ edit_skill({ name: "deploy-api", base_version: 3,
 ```
 
 `base_version` is the version you read. `conflict` means someone saved since: `read_skill` again
-and make your change to the new text. Never put your old text back over theirs. Every version is
-kept, and a person can put an old one back. Only people can switch a skill off or delete it.
+and make your change to the new text. Never put your old text back over theirs. The newest 50
+versions are kept, and a person can put one back. Only people can switch a skill off or delete it.
 
 ## Share one you already have
 
@@ -97,8 +97,10 @@ feed.mjs skills sync         # fetch them now rather than within ten minutes
   copied over it.
 - A synced skill edited by hand is left as you left it, and gets no updates until you push it or
   put it back.
-- When a push says the skill changed on the dashboard, do what the message says; don't delete
-  either copy to get past it.
+- When a push says the skill changed on the dashboard, move your folder somewhere outside the
+  skills folders, run `skills sync` to get the new one, make your change again in that, and push.
+- To start a new skill from a synced one, copy its folder and change the name in `SKILL.md` to
+  match: the copy is yours.
 
 ## Using someone else's
 

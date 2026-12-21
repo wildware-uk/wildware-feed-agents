@@ -79,7 +79,8 @@ copies them into the skills folder on your machine, so your agent uses them like
   Codex, each only when that tool is on the machine.
 - It syncs when a session starts, when a skill changes on the dashboard, and every 10 minutes.
 - It only ever changes folders it made. Your own skill of the same name wins, a synced one you
-  edited is left as you left it, and a link is never followed or replaced.
+  edited is left as you left it, a copy you make under another name is yours, and a link is never
+  followed or replaced.
 - A skill that is deleted or switched off on the dashboard is removed here, unless you edited it.
 - A shared skill can't give itself power: one that asks for tools or hooks, or runs a command as
   it loads, is refused by the dashboard and again here. Its scripts go through your usual permissions.

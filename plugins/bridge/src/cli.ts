@@ -412,14 +412,14 @@ export async function skillsCommand(
 	}
 	const options = { baseUrl: target.url, token: target.token, env, fetch: io.fetch };
 	if (sub === 'push') {
-		const sent = await pushSkill({ ...options, what: what!, note, cwd: io.cwd });
+		const sent = await pushSkill({ ...options, what: what!, note, cwd: io.cwd, off });
 		say(sent.text);
 		return sent.ok ? 0 : 1;
 	}
 	const report = await syncSkills({ ...options, dryRun: sub === 'status' });
 	if (off) say('Shared skills are off on this machine, so nothing here is kept up to date.');
 	say(sub === 'status' ? describeStatus(report) : describeSync(report));
-	return report.problem ? 1 : 0;
+	return report.ok ? 0 : 1;
 }
 
 /**

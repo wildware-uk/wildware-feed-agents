@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { describeStatus, describeSync, keepSkillsSynced, MARKER, pushSkill, setSkillsOff, skillFolders, skillsOff, syncSkills, WORK, type SyncOptions } from './skills';
@@ -47,7 +47,7 @@ describe('syncing', () => {
 			expect(mode(dir, 'deploy-notes/scripts/run.sh')).toBe(0o755);
 			expect(mode(dir, 'deploy-notes')).toBe(0o755);
 			expect(mode(dir, 'deploy-notes/scripts')).toBe(0o755);
-			expect(JSON.parse(text(dir, 'deploy-notes', MARKER))).toMatchObject({ dashboard: URL_, team: 'team-1', version: 1, digest: expect.stringMatching(/^[0-9a-f]{64}$/) });
+			expect(JSON.parse(text(dir, 'deploy-notes', MARKER))).toMatchObject({ name: 'deploy-notes', dashboard: URL_, team: 'team-1', version: 1, digest: expect.stringMatching(/^[0-9a-f]{64}$/) });
 			expect(readdirSync(dir)).toEqual(['deploy-notes']);
 		}
 		expect(server.calls[0].headers.authorization).toBe('Bearer a-token');
@@ -113,6 +113,8 @@ describe('syncing', () => {
 		server.save('triage', 'v1\n');
 		await sync();
 		put(join(claude, 'triage/.DS_Store'), 'x');
+		put(join(claude, 'triage/Desktop.ini'), 'x');
+		put(join(claude, 'triage/thumbs.db'), '\0');
 		put(join(claude, 'triage/scripts/__pycache__/a.pyc'), '\0');
 		server.save('triage', 'v2\n');
 		await sync();
@@ -252,10 +254,36 @@ describe("the person's own files", () => {
 		expect(tree(claude)).toEqual(before);
 	});
 
+	it('keeps a folder up to date when the same team is reached by another address', async () => {
+		const { server, sync, claude } = setup(['claude']);
+		server.save('triage', 'v1\n');
+		await sync();
+		server.save('triage', 'v2\n');
+		expect(states(await sync({ baseUrl: 'http://127.0.0.1:8010' }))).toEqual(['Claude Code triage: updated']);
+		expect(text(claude, 'triage/SKILL.md')).toContain('v2');
+		server.skills.clear();
+		expect(states(await sync())).toEqual(['Claude Code triage: removed']);
+	});
+
+	it("treats a copy the person made of a synced folder as their own", async () => {
+		const { server, sync, claude } = setup(['claude']);
+		server.save('deploy-api', 'v1\n');
+		await sync();
+		cpSync(join(claude, 'deploy-api'), join(claude, 'my-deploy'), { recursive: true });
+		const copy = tree(join(claude, 'my-deploy'));
+
+		expect(states(await sync())).toEqual(['Claude Code deploy-api: same']);
+		server.save('my-deploy', 'shared\n');
+		expect(states(await sync())).toEqual(['Claude Code deploy-api: same', 'Claude Code my-deploy: own']);
+		server.skills.clear();
+		expect(states(await sync())).toEqual(['Claude Code deploy-api: removed']);
+		expect(tree(join(claude, 'my-deploy'))).toEqual(copy);
+	});
+
 	it.each([
-		['dashboard', { baseUrl: 'https://other.example.com' }, 'team-1'],
-		['team', {}, 'team-2']
-	])('leaves a folder synced from another %s alone', async (_, other, team) => {
+		['this address', {}, 'team-2'],
+		['another address', { baseUrl: 'https://other.example.com' }, 'team-2']
+	])('leaves a folder synced for another team at %s alone', async (_, other, team) => {
 		const { server, sync, claude, options } = setup(['claude']);
 		server.save('triage', 'first\n');
 		await sync();
@@ -310,6 +338,7 @@ describe('a server that is wrong, old or away', () => {
 		['a field that gives it tools', (s) => s.save('triage', '', [], skillMd('triage', 'x', 'allowed-tools: Bash\n'))],
 		['a command that runs on load', (s) => s.save('triage', 'Now: !`id`\n')],
 		['a path out of the folder', (s) => s.save('triage', 'x', [{ path: '../../evil', content: 'x', executable: false }])],
+		['a file that computers make by themselves', (s) => s.save('triage', 'x', [{ path: 'a/Desktop.INI', content: 'x', executable: false }])],
 		['another name inside', (s) => s.save('triage', '', [], skillMd('other'))]
 	];
 	it.each(bad)('skips a skill with %s, keeps the old copy, and still syncs the rest', async (_, spoil) => {
@@ -381,7 +410,9 @@ describe('a server that is wrong, old or away', () => {
 		const report = await sync({ deadline: started + 150 });
 		expect(Date.now() - started).toBeLessThan(1000);
 		expect(report).toMatchObject({ ok: false });
-		for (const name of existsSync(claude) ? readdirSync(claude) : []) expect(existsSync(join(claude, name, MARKER))).toBe(true);
+		// Slow to fetch, but not in vain: with only short syncs, the library still gets here in the end.
+		expect(readdirSync(claude).length).toBeGreaterThan(0);
+		for (const name of readdirSync(claude)) expect(existsSync(join(claude, name, MARKER))).toBe(true);
 		server.answer = null;
 		await sync();
 		expect(readdirSync(claude)).toHaveLength(30);
@@ -392,6 +423,59 @@ describe('a server that is wrong, old or away', () => {
 		const hang = ((_: string, init: RequestInit) =>
 			new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))) as typeof globalThis.fetch;
 		expect(await sync({ fetch: hang, deadline: Date.now() + 80 })).toMatchObject({ ok: false, changed: false });
+	});
+});
+
+describe('a dashboard that says to slow down (429)', () => {
+	const slow = (headers?: Record<string, string>) => Response.json({ error: 'rate_limited' }, { status: 429, headers });
+
+	it('keeps what it got, asks for no more, and says when to try again', async () => {
+		const { server, sync, claude } = setup(['claude']);
+		for (let i = 0; i < 30; i++) server.save(`skill-${i}`);
+		let left = 10;
+		server.answer = (call) => (call.path.includes('skill-') && --left < 0 ? slow({ 'retry-after': '7' }) : null);
+
+		const report = await sync();
+
+		expect(report).toMatchObject({ ok: false, again: true, changed: true, retryMs: 7000 });
+		expect(readdirSync(claude)).toHaveLength(10);
+		expect(report.items.filter((i) => i.state === 'busy')).toHaveLength(20);
+		expect(server.calls.length).toBeLessThan(20);
+		expect(describeSync(report)).toMatch(/10 new, 20 still to come.*pause.*skills sync/);
+		server.answer = null;
+		expect(await sync()).toMatchObject({ ok: true, again: false });
+		expect(readdirSync(claude)).toHaveLength(30);
+	});
+
+	it.each([
+		['nothing', undefined, 60_000, 60_000],
+		['nonsense', 'soon', 60_000, 60_000],
+		['0', '0', 1000, 1000],
+		['a year', '31536000', 600_000, 600_000],
+		['a date', new Date(Date.now() + 30_000).toUTCString(), 20_000, 31_000]
+	])('waits a sensible time when Retry-After is %s', async (_, value, least, most) => {
+		const { server, sync } = setup(['claude']);
+		server.answer = () => slow(value === undefined ? undefined : { 'retry-after': value });
+		const report = await sync();
+		expect(report).toMatchObject({ ok: false, again: true, changed: false, problem: expect.stringContaining('pause') });
+		expect(report.retryMs).toBeGreaterThanOrEqual(least);
+		expect(report.retryMs).toBeLessThanOrEqual(most);
+	});
+
+	it('is waited out by a running session, even when another skill changes', async () => {
+		const { server, options, claude } = setup(['claude']);
+		for (let i = 0; i < 5; i++) server.save(`skill-${i}`);
+		server.answer = (call) => (call.path.endsWith('skill-4') ? slow({ 'retry-after': '1' }) : null);
+		const keeper = keepSkillsSynced({ ...options, settleMs: 1, everyMs: 60_000 });
+		await vi.waitFor(() => expect(existsSync(join(claude, 'skill-3', MARKER))).toBe(true));
+		await new Promise((r) => setTimeout(r, 50));
+		const asked = server.calls.length;
+		server.answer = null;
+		keeper.changed();
+		await new Promise((r) => setTimeout(r, 300));
+		expect(server.calls.length).toBe(asked);
+		await vi.waitFor(() => expect(existsSync(join(claude, 'skill-4', MARKER))).toBe(true), 2000);
+		keeper.stop();
 	});
 });
 
@@ -436,12 +520,15 @@ describe('several sessions, and one that died', () => {
 		expect(text(claude, WORK, 'lock')).toBe('someone');
 	});
 
-	it('takes over a stale lock', async () => {
+	it.each([
+		['old', -120_000],
+		['dated in the future', 24 * 3600_000]
+	])('takes over a lock that is %s', async (_, off) => {
 		const { server, sync, claude } = setup(['claude']);
 		server.save('triage');
 		const lock = join(claude, WORK, 'lock');
 		put(lock, 'someone');
-		utimesSync(lock, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+		utimesSync(lock, new Date(Date.now() + off), new Date(Date.now() + off));
 		expect((await sync()).changed).toBe(true);
 		expect(readdirSync(claude)).toEqual(['triage']);
 	});
@@ -635,6 +722,57 @@ describe('push', () => {
 		expect(await s.sync()).toMatchObject({ changed: false });
 	});
 
+	it('sends a renamed copy of a synced skill as a new one', async () => {
+		const s = setup(['claude']);
+		s.server.save('deploy-api', 'v1\n');
+		s.server.save('deploy-api', 'v2\n');
+		await s.sync();
+		cpSync(join(s.claude, 'deploy-api'), join(s.claude, 'my-deploy'), { recursive: true });
+		put(join(s.claude, 'my-deploy/SKILL.md'), skillMd('my-deploy', 'mine\n'));
+
+		expect(await push(s, 'my-deploy')).toMatchObject({ ok: true, text: expect.stringMatching(/version 1[\s\S]*stays yours/) });
+		expect(s.server.calls.find((c) => c.method === 'PUT')!.body!.baseVersion).toBe(null);
+	});
+
+	it('says how to rename a shared skill rather than guessing', async () => {
+		const s = setup(['claude']);
+		s.server.save('deploy-api');
+		await s.sync();
+		put(join(s.claude, 'deploy-api/SKILL.md'), skillMd('my-deploy'));
+		expect(await push(s, 'deploy-api')).toMatchObject({ ok: false, text: expect.stringMatching(/copy the folder[\s\S]*my-deploy/) });
+		expect(s.server.asked('PUT')).toBe(0);
+	});
+
+	it('sends edits while syncing is off, twice, without claiming the folder follows the shared one', async () => {
+		const s = setup();
+		s.server.save('triage', 'v1\n');
+		s.server.save('other', 'v1\n');
+		await s.sync();
+		s.server.save('other', 'v2\n');
+		setSkillsOff(s.env, true);
+		for (const [body, version] of [['one\n', 2], ['two\n', 3]] as const) {
+			put(join(s.claude, 'triage/SKILL.md'), skillMd('triage', body));
+			const out = await push(s, 'triage');
+			expect(out).toMatchObject({ ok: true, text: expect.stringContaining(`version ${version}`) });
+			expect(out.text).toMatch(/off/);
+			expect(out.text).not.toMatch(/follows/);
+		}
+		// Nothing else moved: syncing is off.
+		expect(text(s.agents, 'triage/SKILL.md')).toContain('v1');
+		expect(text(s.claude, 'other/SKILL.md')).toContain('v1');
+	});
+
+	it('does not claim that a copy kept elsewhere follows the shared one', async () => {
+		const s = setup(['claude']);
+		s.server.save('triage', 'v1\n');
+		await s.sync();
+		cpSync(join(s.claude, 'triage'), join(s.home, 'work/triage'), { recursive: true });
+		put(join(s.home, 'work/triage/SKILL.md'), skillMd('triage', 'better\n'));
+		const out = await push(s, './work/triage');
+		expect(out).toMatchObject({ ok: true, text: expect.stringContaining('version 2') });
+		expect(out.text).not.toMatch(/follows/);
+	});
+
 	it('takes a folder anywhere, named by its SKILL.md', async () => {
 		const s = setup(['claude']);
 		put(join(s.home, 'work/my-folder/SKILL.md'), skillMd('triage'));
@@ -677,9 +815,14 @@ describe('push', () => {
 
 		expect(out.ok).toBe(false);
 		expect(out.text).toMatch(/version 2/);
-		expect(out.text).toMatch(/read_skill/);
-		expect(out.text).toMatch(/edit_skill/);
 		expect(tree(s.claude)).toEqual(before);
+
+		// And doing what it says works.
+		expect(out.text).toMatch(/[Mm]ove .* outside .*skills sync.*make your change.*push/s);
+		renameSync(join(s.claude, 'triage'), join(s.home, 'kept'));
+		await s.sync();
+		put(join(s.claude, 'triage/SKILL.md'), skillMd('triage', 'theirs\nmine\n'));
+		expect(await push(s, 'triage')).toMatchObject({ ok: true, text: expect.stringContaining('version 3') });
 	});
 
 	it('says so when the name is taken by a skill it did not come from', async () => {

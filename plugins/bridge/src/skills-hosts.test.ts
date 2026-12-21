@@ -227,6 +227,24 @@ describe('`feed.mjs skills`', () => {
 		expect(said[0]).toMatch(/AGENT_DASHBOARD_SKILLS/);
 	});
 
+	it('sends an edit of a synced skill when the option holds them off, and does not say it is followed', async () => {
+		const s = setup(['claude']);
+		await command(s).run('sync');
+		put(join(s.claude, 'triage/SKILL.md'), skillMd('triage', 'better\n'));
+		const { said, run } = command(s, true);
+		expect(await run('push', 'triage')).toBe(0);
+		expect(said[0]).toMatch(/version 2.*off/);
+		expect(said[0]).not.toMatch(/follows/);
+	});
+
+	it('says when the dashboard wants a pause, and fails so a script can tell', async () => {
+		const s = setup(['claude']);
+		const { said, run } = command(s);
+		s.server.answer = (call) => (call.path.endsWith('/triage') ? new Response('', { status: 429 }) : null);
+		expect(await run('sync')).toBe(1);
+		expect(said).toEqual(['Shared skills: 1 still to come. The dashboard asked for a pause: run `skills sync` again in a minute.']);
+	});
+
 	it('fails plainly', async () => {
 		const s = setup(['claude']);
 		const { said, run } = command(s);
