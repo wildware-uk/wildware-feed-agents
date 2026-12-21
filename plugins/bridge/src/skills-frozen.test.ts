@@ -266,6 +266,42 @@ it('gives up on a dead lock it may not move, and says why', async () => {
 	expect(report.items).toMatchObject([{ state: 'failed', why: expect.stringContaining("can't be written to") }]);
 });
 
+it('leaves the marker alone when a sync updated the folder while a push waited for the lock', async () => {
+	const other = setup();
+	for (const body of ['v1\n', 'mine\n', 'v3\n']) other.server.save('triage', body);
+	await other.sync();
+
+	const s = setup();
+	s.server.save('triage', 'v1\n');
+	await s.sync();
+	put(join(s.claude, 'triage/SKILL.md'), skillMd('triage', 'mine\n'));
+	const lock = join(s.claude, WORK, 'lock');
+	let tries = 0;
+	const others = (what: string, path: string) => {
+		if (what !== 'writeFileSync' || path !== lock) return;
+		disk.before = null;
+		// The other session has the lock at the first try, and is done by the second.
+		if (++tries === 1) {
+			writeFileSync(lock, 'another');
+			disk.before = others;
+			return;
+		}
+		rmSync(join(s.claude, 'triage'), { recursive: true });
+		cpSync(join(other.claude, 'triage'), join(s.claude, 'triage'), { recursive: true });
+		rmSync(lock);
+	};
+	disk.before = others;
+	const out = await pushSkill({ ...s.options, what: 'triage', cwd: s.claude, off: true, lockWaitMs: 5000 });
+	expect(out).toMatchObject({ ok: true, text: expect.stringContaining('version 2') });
+	expect(tries).toBe(2);
+	expect(tree(join(s.claude, 'triage'))).toEqual(tree(join(other.claude, 'triage')));
+
+	s.server.save('triage', 'v3\n');
+	expect((await s.sync()).items.map((i) => i.state)).toEqual(['same']);
+	s.server.save('triage', 'v4\n');
+	expect((await s.sync()).items.map((i) => i.state)).toEqual(['updated']);
+});
+
 it('never leaves a half-written marker after a push', async () => {
 	const s = setup();
 	s.server.save('triage', 'v1\n');
