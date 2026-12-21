@@ -17661,12 +17661,15 @@ function pathProblem(path) {
   const litter = typeof path === "string" && path.split("/").find((part) => isLitter(part) && !part.startsWith("."));
   if (litter) return `the path ${JSON.stringify(path.slice(0, 200))} is not allowed: computers make ${litter} by themselves, so it can't be part of a skill`;
   const fine = typeof path === "string" && path.length <= 200 && path.split("/").every((part) => /^[A-Za-z0-9._-]+$/.test(part) && !part.startsWith("."));
+  if (fine && /^agents\//i.test(path)) return `the path "${path}" is not allowed: Codex reads settings for a skill from its agents/ folder`;
+  if (fine && /\/skill\.md$/i.test(path)) return `the path "${path}" is not allowed: Codex would list it as a skill of its own, so only the one at the top can be called ${SKILL_MD}`;
   return fine ? null : `the path ${JSON.stringify(String(path).slice(0, 200))} is not allowed: only A-Z a-z 0-9 . _ - between slashes, and nothing starting with a dot`;
 }
 function readFrontmatter(content) {
   const lines = content.split("\n");
-  const close = lines.findIndex((line, i) => i > 0 && line.trimEnd() === "---");
-  if (lines[0].trimEnd() !== "---" || close < 0) {
+  const isEdge = (line) => /^---[ \t\r]*$/.test(line);
+  const close = lines.findIndex((line, i) => i > 0 && isEdge(line));
+  if (!isEdge(lines[0]) || close < 0) {
     return { problem: `${SKILL_MD} must start with a --- line, then name and description, then another --- line` };
   }
   const values2 = /* @__PURE__ */ new Map();
@@ -17675,6 +17678,7 @@ function readFrontmatter(content) {
     const line = lines[i].replace(/\r$/, "");
     const at = `${SKILL_MD} line ${i + 1}`;
     if (CONTROLS.test(line)) return { problem: `${at} has a control character in it` };
+    if (line.includes("---")) return { problem: `${at} has --- in it, which would end the frontmatter there: only its first and last lines can have that` };
     if (!line.trim() || line.startsWith("#")) continue;
     if (/^\s/.test(line)) {
       if (!field) return { problem: `${at} is indented but belongs to no field` };
@@ -17701,6 +17705,7 @@ function skillProblem(name, description, files) {
   if (typeof description !== "string" || !description.trim() || description.length > 1024 || CONTROLS.test(description) || /[\t<>]/.test(description)) {
     return "the description must be one line of 1 to 1024 characters, without < or >";
   }
+  if (description.includes("---")) return "the description can't have --- in it, since that would end the frontmatter there";
   if (files.length > MAX_FILES) return `it has more than ${MAX_FILES} files`;
   const seen = /* @__PURE__ */ new Set();
   let bytes = 0;

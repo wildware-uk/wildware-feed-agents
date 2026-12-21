@@ -265,6 +265,28 @@ describe("the person's own files", () => {
 		expect(states(await sync())).toEqual(['Claude Code triage: removed']);
 	});
 
+	it('follows a skill that was deleted and made again, whose versions carry on', async () => {
+		const { server, sync, claude } = setup(['claude']);
+		const again = (body: string, version: number) => void (server.save('triage', body).version = version);
+		server.save('triage', 'v1\n');
+		await sync();
+		// Between two syncs, with the same text and then with another.
+		server.skills.clear();
+		again('v1\n', 3);
+		expect(states(await sync())).toEqual(['Claude Code triage: same']);
+		expect(JSON.parse(text(claude, `triage/${MARKER}`)).version).toBe(3);
+		server.skills.clear();
+		again('new\n', 5);
+		expect(states(await sync())).toEqual(['Claude Code triage: updated']);
+		// And with a sync while it was gone.
+		server.skills.clear();
+		expect(states(await sync())).toEqual(['Claude Code triage: removed']);
+		again('new\n', 7);
+		expect(states(await sync())).toEqual(['Claude Code triage: new']);
+		put(join(claude, 'triage/SKILL.md'), skillMd('triage', 'mine\n'));
+		expect((await sync()).items).toMatchObject([{ state: 'edited', version: 7 }]);
+	});
+
 	it("treats a copy the person made of a synced folder as their own", async () => {
 		const { server, sync, claude } = setup(['claude']);
 		server.save('deploy-api', 'v1\n');
@@ -720,6 +742,13 @@ describe('push', () => {
 		expect(JSON.parse(text(s.claude, 'triage', MARKER)).version).toBe(2);
 		expect(text(s.agents, 'triage/SKILL.md')).toContain('better');
 		expect(await s.sync()).toMatchObject({ changed: false });
+	});
+
+	it('goes by the version the dashboard gives a new skill, whatever it is', async () => {
+		const s = setup(['claude']);
+		put(join(s.claude, 'mine/SKILL.md'), skillMd('mine'));
+		s.server.answer = (call) => (call.method === 'PUT' ? Response.json({ name: 'mine', version: 4, digest: 'x' }, { status: 201 }) : null);
+		expect(await push(s, 'mine')).toMatchObject({ ok: true, text: expect.stringContaining('Shared mine as version 4.') });
 	});
 
 	it('sends a renamed copy of a synced skill as a new one', async () => {

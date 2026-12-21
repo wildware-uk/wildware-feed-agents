@@ -55,6 +55,18 @@ describe('files', () => {
 		expect(problem([file('SKILL.md', md()), file('thumbs.db.md'), file('pycache/run.py'), file('my-desktop.ini')])).toBe(null);
 	});
 
+	it.each(['agents/openai.yaml', 'Agents/openai.yaml', 'AGENTS/a/b.md'])('refuses %j, since Codex reads settings from there', (path) => {
+		expect(problem([file('SKILL.md', md()), file(path)])).toMatch(/Codex reads settings .* agents\/ folder/);
+	});
+
+	it.each(['more/SKILL.md', 'more/skill.MD', 'a/b/Skill.md'])('refuses %j, which Codex would list as a skill of its own', (path) => {
+		expect(problem([file('SKILL.md', md()), file(path, md('hooks: x\n'))])).toMatch(/only the one at the top can be called SKILL\.md/);
+	});
+
+	it('takes agents and SKILL.md in paths that mean neither', () => {
+		expect(problem([file('SKILL.md', md()), file('docs/agents/a.md'), file('agents.md'), file('docs/my-SKILL.md'), file('SKILL.md.txt')])).toBeNull();
+	});
+
 	it('refuses two paths equal but for case, and a file that is also a folder', () => {
 		expect(problem([file('SKILL.md', md()), file('skill.MD')])).toMatch(/case/);
 		expect(problem([file('SKILL.md', md()), file('a'), file('a/b')])).toMatch(/folder/);
@@ -93,6 +105,34 @@ describe('frontmatter', () => {
 		['a second line of a quoted value', 'license: "a\nhooks: b"\n']
 	])('is not fooled by %s', (_, extra) => {
 		expect(problem([file('SKILL.md', md(extra))])).not.toBeNull();
+	});
+
+	it.each([
+		['a comment', '# --- old\nlicense: MIT\n', 4],
+		['the end of a comment', '# old ---\n', 4],
+		['a value', 'license: MIT --- or so\n', 4],
+		['a longer line of dashes', '#-----\n', 4],
+		['an indented line', 'metadata:\n  ---\n  owner: ops\n', 5],
+		['block text', 'metadata: |\n  one\n  two --- three\n', 6]
+	])('refuses --- in %s, where Claude Code would end the frontmatter', (_, extra, line) => {
+		expect(problem([file('SKILL.md', md(extra))])).toMatch(new RegExp(`line ${line} has ---`));
+	});
+
+	it('refuses --- in a description, and leaves it alone in the text below', () => {
+		expect(problem([file('SKILL.md', md())], 'Use when a --- b')).toMatch(/description.*---/);
+		expect(problem([file('SKILL.md', md().replace('Use when', 'Use --- when'))])).toMatch(/---/);
+		expect(problem([file('SKILL.md', md('', 'One\n\n---\n\nTwo --- three\n'))])).toBeNull();
+	});
+
+	it.each(['\u00a0', '\u3000', '\ufeff', '\v', '\f', 'x', '-'])('does not take a marker line with %j after it', (after) => {
+		expect(problem([file('SKILL.md', md().replace('\n---\n', `\n---${after}\n`))])).toMatch(/---|control character/);
+		expect(problem([file('SKILL.md', md().replace('---\n', `---${after}\n`))])).toMatch(/---/);
+		// Nor when a proper one follows: the two would end in different places.
+		expect(problem([file('SKILL.md', md(`---${after}\n`))])).toMatch(/---|control character/);
+	});
+
+	it('takes spaces, tabs and a carriage return after a marker line', () => {
+		expect(problem([file('SKILL.md', md().replaceAll('---\n', '--- \t\r\n'))])).toBeNull();
 	});
 
 	it('needs an opening and a closing line, and its own name', () => {

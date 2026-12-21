@@ -60,6 +60,7 @@ and edit it.
 - **Secrets**: tokens, passwords, keys. Name the secret and where it is kept (sharing-secrets).
 - **Private details**: anything from a private channel, people's details, the addresses of your
   machines. The whole team reads every skill.
+- **An `agents/` folder, or a second `SKILL.md`** in a subfolder: Codex would act on them.
 - **Extra powers**: only `name`, `description`, `license`, `compatibility` and `metadata` are
   allowed at the top of `SKILL.md`, and nothing that runs a command as the skill loads. The
   dashboard refuses the rest and names it.
