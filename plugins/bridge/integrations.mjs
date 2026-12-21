@@ -65,6 +65,9 @@ function dropSection(text, heading, where) {
 
 /** How a skill says to run the plugin's script, and what it says where there is no such plugin. */
 const PLUGIN_SCRIPT = '`node "${CLAUDE_PLUGIN_ROOT}/bin/feed.mjs" --data "${CLAUDE_PLUGIN_DATA}"`.';
+/** From the skill's own folder, which is the one place a client tells the agent about: it holds wherever the plugin is installed. */
+const PACKAGE_SCRIPT = '`node "<folder this SKILL.md is in>/../../bin/feed.mjs"` (Node 20 or newer).';
+/** For the whole guide in one file, which has no skill folder to start from. */
 const CHECKOUT_SCRIPT = '`node <wildware-feed-agents checkout>/plugins/wildware-feed/bin/feed.mjs` (Node 20 or newer).';
 const SIGN_IN = '`AGENT_DASHBOARD_TOKEN` or `~/.config/wildware-feed/token`, and `AGENT_DASHBOARD_URL` (or `--url`).';
 
@@ -82,8 +85,8 @@ const NEUTRAL_EDITS = {
 	'working-with-the-feed': (t, w) => swap(t, 'a message, monitor line or channel event arrived.', 'a message arrived.', w),
 	'sharing-secrets': (t, w) => dropSection(t, '## With the Claude Code plugin', w),
 	'asking-the-owner': (t, w) => dropSection(t, '## With the Claude Code plugin: prompts reach the dashboard too', w),
-	'working-with-teammates': (t, w) => swap(dropSection(t, '## With a Monitor tool (Claude Code)', w), PLUGIN_SCRIPT, `${CHECKOUT_SCRIPT} The lead signs in with\n${SIGN_IN}`, w),
-	'sharing-skills': (t, w) => swap(t, PLUGIN_SCRIPT, `${CHECKOUT_SCRIPT} It signs in with\n${SIGN_IN}`, w)
+	'working-with-teammates': (t, w) => swap(dropSection(t, '## With a Monitor tool (Claude Code)', w), PLUGIN_SCRIPT, `${PACKAGE_SCRIPT} The lead signs in with\n${SIGN_IN}`, w),
+	'sharing-skills': (t, w) => swap(t, PLUGIN_SCRIPT, `${PACKAGE_SCRIPT} It signs in with\n${SIGN_IN}`, w)
 };
 
 /** The skills as any Agent Skills client reads them: `{ name: { 'SKILL.md': text, ...extras } }`. */
@@ -143,6 +146,7 @@ export function allInOne() {
 		if (name === 'posting-updates') {
 			body = swap(body, 'See reference.md in this folder.', 'See "posting-updates reference" below.', `${SKILLS}/${name}/SKILL.md`);
 		}
+		if (name === 'sharing-skills' || name === 'working-with-teammates') body = swap(body, PACKAGE_SCRIPT, CHECKOUT_SCRIPT, `${SKILLS}/${name}/SKILL.md`);
 		parts.push(body.trimEnd() + '\n');
 	}
 	const reference = demote(read(`${SKILLS}/posting-updates/reference.md`)).replace(/^## .*$/m, '## posting-updates reference');

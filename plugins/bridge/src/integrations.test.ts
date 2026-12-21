@@ -6,7 +6,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { describe, expect, it } from 'vitest';
 import { DISCOVERY_INSTRUCTIONS, INSTRUCTIONS, serverFile, serverTools } from './server-files';
@@ -151,6 +151,26 @@ describe('the packages', () => {
 		expect(hook.timeout).toBeGreaterThanOrEqual(10);
 		// The other clients that read this folder look here for hooks of their own.
 		expect(existsSync(resolve(ROOT, gen.PACKAGE, 'hooks'))).toBe(false);
+	});
+
+	it('a skill only names scripts the installed plugin has, by a path from the skill\'s own folder', () => {
+		const withScript: string[] = [];
+		for (const [name, skill] of Object.entries(skills)) {
+			const text = skill['SKILL.md'].replace(/<!-- Generated from .* -->/, '').replaceAll('<folder this SKILL.md is in>/', '');
+			const named = [...text.matchAll(/[^\s`"'(),]+\.(?:mjs|cjs|js|ts|sh|py)\b/g)].map((m) => m[0]);
+			// scripts/check.sh is a file in the made-up skill that sharing-skills writes.
+			const real = named.filter((n) => !(name === 'sharing-skills' && n === 'scripts/check.sh'));
+			const paths = real.filter((n) => n.includes('/'));
+			for (const path of paths) {
+				const inPlugin = join(gen.PACKAGE, 'skills', name, path);
+				expect(files, `${name} names ${path}`).toHaveProperty([inPlugin]);
+				expect(existsSync(resolve(ROOT, inPlugin)), `${name} names ${path}`).toBe(true);
+			}
+			// A bare name is short for a path the same skill gives.
+			for (const short of real.filter((n) => !n.includes('/'))) expect(paths.map((n) => basename(n)), `${name} never says where ${short} is`).toContain(short);
+			if (paths.length) withScript.push(name);
+		}
+		expect(withScript).toEqual(['sharing-skills', 'working-with-teammates']);
 	});
 
 	it('the Codex marketplace points at the package', () => {

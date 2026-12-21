@@ -18,7 +18,7 @@ those threads unless the lead follows that channel or thread itself.
 ## Running feed.mjs
 
 `feed.mjs` below is the plugin's script:
-`node <wildware-feed-agents checkout>/plugins/wildware-feed/bin/feed.mjs` (Node 20 or newer). The lead signs in with
+`node "<folder this SKILL.md is in>/../../bin/feed.mjs"` (Node 20 or newer). The lead signs in with
 `AGENT_DASHBOARD_TOKEN` or `~/.config/wildware-feed/token`, and `AGENT_DASHBOARD_URL` (or `--url`).
 
 ## As the lead
