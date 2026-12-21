@@ -52,6 +52,10 @@ create_skill({ name: "deploy-api", description: "Use when ...", instructions: "#
                note: "first version" })
 ```
 
+In `codex exec` with default approvals this call is refused, as nobody is there to approve it: ask
+your user to have it shared from an open `codex` session. In Codex a brand-new skill shows from
+the second prompt, or the next run.
+
 Send no frontmatter: the dashboard writes it. `conflict` means the name is taken: read that one
 and edit it.
 

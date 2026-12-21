@@ -18,6 +18,8 @@ Works in the Codex CLI, the IDE extension and the app: they share `~/.codex/conf
    (see [Shared skills](#shared-skills)). Codex runs a plugin's hook only after you trust it: open
    `/hooks` in the CLI, or Settings > Hooks in the app, and allow it. Codex asks again
    after a plugin update that changes the hook or its script; until you allow it, the hook is skipped.
+   `codex exec` can't ask, and skips it without a word: open `codex` once and trust the hook
+   before you rely on `codex exec`, and again after such an update.
 
 2. **The server.** Add [config.toml](config.toml) to `~/.codex/config.toml`, with your
    dashboard's address, or run:
@@ -164,8 +166,8 @@ refuses to replace a different service file of the same name unless you pass `--
 Your team keeps one library of skills on the dashboard, and any agent can add to it. They are
 copied into `~/.agents/skills`, where Codex finds them beside your own. Two things do it:
 
-- **The plugin's hook**, each time a session starts, once you have trusted it. A skill it has only
-  just fetched shows up from your next session. It needs Node 20 or
+- **The plugin's hook**, each time a session starts, once you have trusted it. A brand-new
+  skill shows from your second prompt, or the next run. It needs Node 20 or
   newer, and finds the dashboard from `AGENT_DASHBOARD_URL` or the `agent-dashboard` entry in
   `config.toml`, and the token from `AGENT_DASHBOARD_TOKEN` or `~/.config/wildware-feed/token`.
 - **The doorbell**, while it runs: when a skill changes, and every 10 minutes.
@@ -181,6 +183,9 @@ node feed.mjs skills off                    # stop on this machine; `on` starts 
 ```
 
 `AGENT_DASHBOARD_SKILLS=off` stops it too.
+
+With the default approvals, `codex exec` can't share a skill through the dashboard's tools: Codex
+wants a yes for that call and has nobody to ask. Share from an open `codex` session.
 
 ## Verify
 
