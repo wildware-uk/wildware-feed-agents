@@ -23,15 +23,17 @@ const RUN_FENCE = /(```|~~~)[ \t]*!/;
 /** Characters some YAML reader takes for a line break or that have no place in a one-line value. */
 const CONTROLS = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/;
 
-/** A blank other than a space or tab, such as a no-break space, at either end. YAML takes it for text. */
-const ODD_END = /^[ \t]*[^\S \t]|[^\S \t][ \t]*$/;
+/** A blank other than a space or tab, such as a no-break space, at an end. YAML takes it for text. */
+const ODD_START = /^[ \t]*[^\S \t]/;
+const ODD_FINISH = /[^\S \t][ \t]*$/;
+const hasOddEnd = (text: string) => ODD_START.test(text) || ODD_FINISH.test(text);
 const QUOTED = /^[ \t]*(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(.*)$/;
 
-/** Whether a value has such a blank at an end: its own, just inside its quotes, or right after them. */
-function hasOddEnd(value: string): boolean {
+/** Whether a one-line value has such a blank at an end: its own, just inside its quotes, or right after them. */
+function valueHasOddEnd(value: string): boolean {
 	const quoted = QUOTED.exec(value);
 	const outside = (quoted ? quoted[3] : value).replace(/[ \t]#.*$/, '');
-	return ODD_END.test(outside) || (quoted !== null && ODD_END.test(quoted[1] ?? quoted[2]));
+	return hasOddEnd(outside) || (quoted !== null && hasOddEnd(quoted[1] ?? quoted[2]));
 }
 
 /** Why [name] can't be a shared skill's name, or null when it can. */
@@ -90,9 +92,18 @@ export function readFrontmatter(content: string): { problem: string } | { values
 		if (CONTROLS.test(line)) return { problem: `${at} has a control character in it` };
 		if (line.includes('---')) return { problem: `${at} has --- in it, which would end the frontmatter there: only its first and last lines can have that` };
 		if (line.startsWith('#')) continue;
-		// An indented line is text as it stands, except under metadata, which has fields of its own.
+		// Indented lines are one text, with ends only at its first and last, except under metadata, which has fields of its own.
 		const isText = /^[ \t]/.test(line) && field !== 'metadata';
-		if (isText ? ODD_END.test(line) : hasOddEnd(line.replace(/^[ \t]*[A-Za-z0-9_.-]+:/, ''))) {
+		const isFirst = () => !values.get(field)?.includes('\n');
+		const isLast = () => {
+			let next = i + 1;
+			while (/^[ \t\r]*$/.test(lines[next])) next++;
+			return !/^[ \t]/.test(lines[next]);
+		};
+		const odd = isText
+			? hasOddEnd(line) && (!line.trim() || (ODD_START.test(line) && isFirst()) || (ODD_FINISH.test(line) && isLast()))
+			: valueHasOddEnd(line.replace(/^[ \t]*[A-Za-z0-9_.-]+:/, ''));
+		if (odd) {
 			return { problem: `${at} has a blank at one end that is not a space or tab (a no-break space, say): take it out` };
 		}
 		if (!line.trim()) continue;

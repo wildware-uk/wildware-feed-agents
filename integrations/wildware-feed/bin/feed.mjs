@@ -878,12 +878,14 @@ var FIELDS = ["name", "description", "license", "compatibility", "metadata"];
 var RUN_INLINE = /(?<!`)!`[^`]+`/;
 var RUN_FENCE = /(```|~~~)[ \t]*!/;
 var CONTROLS = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/;
-var ODD_END = /^[ \t]*[^\S \t]|[^\S \t][ \t]*$/;
+var ODD_START = /^[ \t]*[^\S \t]/;
+var ODD_FINISH = /[^\S \t][ \t]*$/;
+var hasOddEnd = (text) => ODD_START.test(text) || ODD_FINISH.test(text);
 var QUOTED = /^[ \t]*(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(.*)$/;
-function hasOddEnd(value) {
+function valueHasOddEnd(value) {
   const quoted = QUOTED.exec(value);
   const outside = (quoted ? quoted[3] : value).replace(/[ \t]#.*$/, "");
-  return ODD_END.test(outside) || quoted !== null && ODD_END.test(quoted[1] ?? quoted[2]);
+  return hasOddEnd(outside) || quoted !== null && hasOddEnd(quoted[1] ?? quoted[2]);
 }
 function nameProblem(name) {
   if (typeof name !== "string" || name.length > 64 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) {
@@ -920,7 +922,14 @@ function readFrontmatter(content) {
     if (line.includes("---")) return { problem: `${at} has --- in it, which would end the frontmatter there: only its first and last lines can have that` };
     if (line.startsWith("#")) continue;
     const isText = /^[ \t]/.test(line) && field !== "metadata";
-    if (isText ? ODD_END.test(line) : hasOddEnd(line.replace(/^[ \t]*[A-Za-z0-9_.-]+:/, ""))) {
+    const isFirst = () => !values.get(field)?.includes("\n");
+    const isLast = () => {
+      let next = i + 1;
+      while (/^[ \t\r]*$/.test(lines[next])) next++;
+      return !/^[ \t]/.test(lines[next]);
+    };
+    const odd = isText ? hasOddEnd(line) && (!line.trim() || ODD_START.test(line) && isFirst() || ODD_FINISH.test(line) && isLast()) : valueHasOddEnd(line.replace(/^[ \t]*[A-Za-z0-9_.-]+:/, ""));
+    if (odd) {
       return { problem: `${at} has a blank at one end that is not a space or tab (a no-break space, say): take it out` };
     }
     if (!line.trim()) continue;

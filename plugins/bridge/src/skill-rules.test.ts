@@ -150,14 +150,16 @@ describe('frontmatter', () => {
 			['alone on an indented line', md(`metadata:\n  ${odd}\n  owner: ops\n`), 5],
 			['at the start of a line', md(`${odd}license: MIT\n`), 4],
 			['at the end of a value under metadata', md(`metadata:\n  owner: ops${odd}\n`), 5],
-			['at the end of a line of block text', md(`metadata: |\n  one${odd}\n  two\n`), 5]
+			['at the start of block text', md(`license: |\n\n  ${odd}one\n  two\n`), 6],
+			['at the end of block text', md(`license: |\n  one\n  two${odd}\n\n# note\n`), 6],
+			['alone on a line of block text', md(`license: |\n  one\n  ${odd}\n  two\n`), 6]
 		])('refuses one %s', (_, content, line) => {
 			expect(problem([file('SKILL.md', content)])).toMatch(new RegExp(`line ${line} has a blank .* space or tab`));
 		});
 
 		it('takes one in the middle of a description or in a comment', () => {
 			const described = (value: string) => md().replace('Use when writing deploy notes.', value);
-			for (const value of [`Use${odd}when`, `"Say \\"${odd}hi\\" to it"`, `'It''${odd}s'`, `"Use${odd} # when"`, `|\n  Use "it"${odd}# when\n  note:${odd}x`]) {
+			for (const value of [`Use${odd}when`, `"Say \\"${odd}hi\\" to it"`, `'It''${odd}s'`, `"Use${odd} # when"`, `|\n  Use "it"${odd}# when\n  note:${odd}x`, `|\n  Use${odd}\n\n  ${odd}it${odd}\n  now`]) {
 				expect(problem([file('SKILL.md', described(value))]), value).toBeNull();
 			}
 			expect(problem([file('SKILL.md', md(`# note${odd}\n`))])).toBeNull();
