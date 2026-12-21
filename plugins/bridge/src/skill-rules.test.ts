@@ -135,6 +135,43 @@ describe('frontmatter', () => {
 		expect(problem([file('SKILL.md', md().replaceAll('---\n', '--- \t\r\n'))])).toBeNull();
 	});
 
+	describe.each([' ', ' ', '　', '﻿'])('with the blank %j, which YAML does not count as one', (odd) => {
+		it.each([
+			['after the name', md().replace('name: deploy-notes', `name: deploy-notes${odd}`), 2],
+			['after the name and a space, before a carriage return', md().replace('name: deploy-notes', `name: deploy-notes${odd} \r`), 2],
+			['after the name, before a comment', md().replace('name: deploy-notes', `name: deploy-notes${odd} # x`), 2],
+			['after a quoted name', md().replace('name: deploy-notes', `name: "deploy-notes"${odd}`), 2],
+			['between a quoted name and a comment', md().replace('name: deploy-notes', `name: "deploy-notes"${odd}# x`), 2],
+			['before the name', md().replace('name: ', `name: ${odd}`), 2],
+			['in place of the space after a field', md().replace('name: ', `name:${odd}`), 2],
+			['at the end of a description', md().replace('notes.\n', `notes.${odd}\n`), 3],
+			['just inside the quotes', md().replace('description: Use when writing deploy notes.', `description: "Use it.${odd}"`), 3],
+			['alone on a line', md(`${odd}\n`), 4],
+			['alone on an indented line', md(`metadata:\n  ${odd}\n  owner: ops\n`), 5],
+			['at the start of a line', md(`${odd}license: MIT\n`), 4],
+			['at the end of a value under metadata', md(`metadata:\n  owner: ops${odd}\n`), 5],
+			['at the end of a line of block text', md(`metadata: |\n  one${odd}\n  two\n`), 5]
+		])('refuses one %s', (_, content, line) => {
+			expect(problem([file('SKILL.md', content)])).toMatch(new RegExp(`line ${line} has a blank .* space or tab`));
+		});
+
+		it('takes one in the middle of a description or in a comment', () => {
+			const described = (value: string) => md().replace('Use when writing deploy notes.', value);
+			for (const value of [`Use${odd}when`, `"Say \\"${odd}hi\\" to it"`, `'It''${odd}s'`, `"Use${odd} # when"`, `|\n  Use "it"${odd}# when\n  note:${odd}x`]) {
+				expect(problem([file('SKILL.md', described(value))]), value).toBeNull();
+			}
+			expect(problem([file('SKILL.md', md(`# note${odd}\n`))])).toBeNull();
+		});
+
+		it('does not take one before a # for the start of a comment', () => {
+			expect(problem([file('SKILL.md', md('', '', `deploy-notes${odd}# x`))])).toMatch(/calls it/);
+		});
+	});
+
+	it('takes spaces, tabs and a carriage return at the ends of a value and alone on a line', () => {
+		expect(problem([file('SKILL.md', md(' \t\r\nlicense: \t MIT \t\r\n\r\nmetadata:\n  owner: ops \t\r\n', '', 'deploy-notes \t\r'))])).toBeNull();
+	});
+
 	it('needs an opening and a closing line, and its own name', () => {
 		expect(problem([file('SKILL.md', '# no frontmatter\n')])).toMatch(/---/);
 		expect(problem([file('SKILL.md', '---\nname: deploy-notes\n')])).toMatch(/---/);

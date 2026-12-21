@@ -17646,6 +17646,13 @@ var FIELDS = ["name", "description", "license", "compatibility", "metadata"];
 var RUN_INLINE = /(?<!`)!`[^`]+`/;
 var RUN_FENCE = /(```|~~~)[ \t]*!/;
 var CONTROLS = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/;
+var ODD_END = /^[ \t]*[^\S \t]|[^\S \t][ \t]*$/;
+var QUOTED = /^[ \t]*(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(.*)$/;
+function hasOddEnd(value) {
+  const quoted = QUOTED.exec(value);
+  const outside = (quoted ? quoted[3] : value).replace(/[ \t]#.*$/, "");
+  return ODD_END.test(outside) || quoted !== null && ODD_END.test(quoted[1] ?? quoted[2]);
+}
 function nameProblem(name) {
   if (typeof name !== "string" || name.length > 64 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) {
     return "a name is lowercase letters and digits, words joined by single hyphens, at most 64 characters (like deploy-notes)";
@@ -17679,7 +17686,12 @@ function readFrontmatter(content) {
     const at = `${SKILL_MD} line ${i + 1}`;
     if (CONTROLS.test(line)) return { problem: `${at} has a control character in it` };
     if (line.includes("---")) return { problem: `${at} has --- in it, which would end the frontmatter there: only its first and last lines can have that` };
-    if (!line.trim() || line.startsWith("#")) continue;
+    if (line.startsWith("#")) continue;
+    const isText = /^[ \t]/.test(line) && field !== "metadata";
+    if (isText ? ODD_END.test(line) : hasOddEnd(line.replace(/^[ \t]*[A-Za-z0-9_.-]+:/, ""))) {
+      return { problem: `${at} has a blank at one end that is not a space or tab (a no-break space, say): take it out` };
+    }
+    if (!line.trim()) continue;
     if (/^\s/.test(line)) {
       if (!field) return { problem: `${at} is indented but belongs to no field` };
       values2.set(field, `${values2.get(field)}
@@ -17696,7 +17708,7 @@ ${line.trim()}`);
 }
 function plainValue(raw) {
   const quoted = /^(["'])(.*?)\1/.exec(raw ?? "");
-  return quoted ? quoted[2] : (raw ?? "").replace(/\s#.*$/, "").trim();
+  return quoted ? quoted[2] : (raw ?? "").replace(/[ \t]#.*$/, "").trim();
 }
 var refusedFields = (fields) => `${SKILL_MD} sets ${fields.join(", ")}, which a shared skill can't: only ${FIELDS.join(", ")}`;
 function skillProblem(name, description, files) {

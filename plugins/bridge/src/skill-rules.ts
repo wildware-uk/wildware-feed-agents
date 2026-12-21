@@ -23,6 +23,17 @@ const RUN_FENCE = /(```|~~~)[ \t]*!/;
 /** Characters some YAML reader takes for a line break or that have no place in a one-line value. */
 const CONTROLS = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/;
 
+/** A blank other than a space or tab, such as a no-break space, at either end. YAML takes it for text. */
+const ODD_END = /^[ \t]*[^\S \t]|[^\S \t][ \t]*$/;
+const QUOTED = /^[ \t]*(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(.*)$/;
+
+/** Whether a value has such a blank at an end: its own, just inside its quotes, or right after them. */
+function hasOddEnd(value: string): boolean {
+	const quoted = QUOTED.exec(value);
+	const outside = (quoted ? quoted[3] : value).replace(/[ \t]#.*$/, '');
+	return ODD_END.test(outside) || (quoted !== null && ODD_END.test(quoted[1] ?? quoted[2]));
+}
+
 /** Why [name] can't be a shared skill's name, or null when it can. */
 export function nameProblem(name: unknown): string | null {
 	if (typeof name !== 'string' || name.length > 64 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) {
@@ -78,7 +89,13 @@ export function readFrontmatter(content: string): { problem: string } | { values
 		const at = `${SKILL_MD} line ${i + 1}`;
 		if (CONTROLS.test(line)) return { problem: `${at} has a control character in it` };
 		if (line.includes('---')) return { problem: `${at} has --- in it, which would end the frontmatter there: only its first and last lines can have that` };
-		if (!line.trim() || line.startsWith('#')) continue;
+		if (line.startsWith('#')) continue;
+		// An indented line is text as it stands, except under metadata, which has fields of its own.
+		const isText = /^[ \t]/.test(line) && field !== 'metadata';
+		if (isText ? ODD_END.test(line) : hasOddEnd(line.replace(/^[ \t]*[A-Za-z0-9_.-]+:/, ''))) {
+			return { problem: `${at} has a blank at one end that is not a space or tab (a no-break space, say): take it out` };
+		}
+		if (!line.trim()) continue;
 		if (/^\s/.test(line)) {
 			if (!field) return { problem: `${at} is indented but belongs to no field` };
 			values.set(field, `${values.get(field)}\n${line.trim()}`);
@@ -96,7 +113,7 @@ export function readFrontmatter(content: string): { problem: string } | { values
 /** A one-line value without its quotes or a comment after it. */
 export function plainValue(raw: string | undefined): string {
 	const quoted = /^(["'])(.*?)\1/.exec(raw ?? '');
-	return quoted ? quoted[2] : (raw ?? '').replace(/\s#.*$/, '').trim();
+	return quoted ? quoted[2] : (raw ?? '').replace(/[ \t]#.*$/, '').trim();
 }
 
 /** What a skill says when its frontmatter asks for more than it may have. */
