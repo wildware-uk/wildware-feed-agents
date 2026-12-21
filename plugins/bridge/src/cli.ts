@@ -14,6 +14,8 @@
  *   secret put    hand a file to the owner as a secret; prints only "saved …"
  *   prompt        the PermissionRequest hook: asks the owner on the dashboard too (./prompts.ts)
  *   refused       the Stop, SubagentStop and PermissionDenied hooks: lists refused tool calls
+ *   skills sync|status|push|off|on   the team's shared skills on this machine (./skills.ts)
+ *   skills hook   Codex's SessionStart hook: syncs, and prints nothing
  *   teammate add|list|release   the lead brings in a helper with its own short-lived token (./teammate.ts)
  *   mate claim|call|wait|monitor|release  claim a code into a token file; a helper uses that token: run a tool, wait, listen for ever, end it
  *
@@ -25,7 +27,7 @@
  */
 import { parseArgs } from 'node:util';
 import { basename, dirname, join, resolve } from 'node:path';
-import { readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { safeTransport, sameOrigin, Store, writeSecret, type Resolved } from './store';
 import { startPairing, waitForPairing } from './pair';
 import { channelIsLive, CLAIM_EVERY_MS } from './claim';
@@ -36,6 +38,7 @@ import { parseEndpoint } from './codex-rpc';
 import { homedir } from 'node:os';
 import { getSecret, putSecret, SecretError } from './secret';
 import { watch } from './follow';
+import { describeStatus, describeSync, pushSkill, setSkillsOff, skillsOff, syncSkills } from './skills';
 import { callTool, permissionPrompt, promptsOn, reportRefusals, type Dashboard, type HookInput } from './prompts';
 import { addTeammate, claimToFile, jsonArgs, matesDir, mateCall, mateMonitor, mateRelease, mateWait } from './teammate';
 
@@ -46,7 +49,12 @@ import { addTeammate, claimToFile, jsonArgs, matesDir, mateCall, mateMonitor, ma
  * (what it follows). A file saved by an older plugin may still carry a
  * `projects` field; it is ignored.
  */
-export type Settings = { url: string | null; monitor: 'auto' | 'off' };
+export type Settings = {
+	url: string | null;
+	monitor: 'auto' | 'off';
+	/** Only there when shared skills are switched off by the plugin's option. */
+	skills?: 'off';
+};
 
 /** The plugin's options, from the hook's environment, falling back to `AGENT_DASHBOARD_*`. */
 export function settingsFrom(env: NodeJS.ProcessEnv): Settings {
@@ -54,7 +62,8 @@ export function settingsFrom(env: NodeJS.ProcessEnv): Settings {
 		env[`CLAUDE_PLUGIN_OPTION_${option}`]?.trim() || env[fallback]?.trim() || '';
 	const url = pick('DASHBOARD_URL', 'AGENT_DASHBOARD_URL').replace(/\/+$/, '').replace(/\/mcp$/, '');
 	const monitor = pick('MONITOR', 'AGENT_DASHBOARD_MONITOR').toLowerCase() === 'off' ? 'off' : 'auto';
-	return { url: url || null, monitor };
+	const skills = pick('SKILLS', 'AGENT_DASHBOARD_SKILLS').toLowerCase() === 'off';
+	return { url: url || null, monitor, ...(skills && { skills: 'off' as const }) };
 }
 
 export function readSettings(store: Store): Settings | null {
@@ -62,7 +71,8 @@ export function readSettings(store: Store): Settings | null {
 		const parsed = JSON.parse(readFileSync(store.connectionPath, 'utf8')) as Partial<Settings>;
 		return {
 			url: typeof parsed.url === 'string' ? parsed.url : null,
-			monitor: parsed.monitor === 'off' ? 'off' : 'auto'
+			monitor: parsed.monitor === 'off' ? 'off' : 'auto',
+			...(parsed.skills === 'off' && { skills: 'off' as const })
 		};
 	} catch {
 		return null;
@@ -104,6 +114,37 @@ export function sessionStart(store: Store, env: NodeJS.ProcessEnv): string {
 		'request_input, never guess, then carry on: the answer comes as a channel event; a timeout is not a yes.',
 		'Talk only through the feed tools, and in this terminal answer only your user. Before an @mention, list_members. Skill: wildware-feed:working-with-the-feed.'
 	].join('\n');
+}
+
+/**
+ * Whether shared skills are off for this project: by its own option, which only the hook sees and
+ * saves, by the environment, or by `skills off`.
+ */
+export const skillsAreOff = (store: Store, env: NodeJS.ProcessEnv): boolean => skillsOff(env) || readSettings(store)?.skills === 'off';
+
+/** Claude Code gives the hook ten seconds. A sync cut off here is finished by the channel or the monitor. */
+const HOOK_SYNC_MS = 4_000;
+
+/**
+ * The SessionStart hook with shared skills synced first.
+ *
+ * Claude Code has already looked for skills by the time this runs, and watches a skills folder
+ * only if it was there. So when anything was written, the text goes inside the JSON form of a
+ * hook's answer, whose `reloadSkills` makes it look again before the first prompt. Otherwise the
+ * text is printed plain, as ever.
+ */
+export async function sessionStartWithSkills(
+	store: Store,
+	env: NodeJS.ProcessEnv,
+	{ fetch, budgetMs = HOOK_SYNC_MS }: { fetch?: typeof globalThis.fetch; budgetMs?: number } = {}
+): Promise<string> {
+	const text = sessionStart(store, env);
+	const url = settingsFrom(env).url;
+	const token = url ? store.resolve(env, url) : null;
+	if (!url || !token || skillsAreOff(store, env)) return text;
+	const report = await syncSkills({ baseUrl: url, token: token.token, env, fetch, deadline: Date.now() + budgetMs, lockWaitMs: 1_000 });
+	if (!report.changed && !report.moved && !report.again) return text;
+	return JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text, reloadSkills: true } });
 }
 
 /** The header helper's output: a bearer token for this project, or nothing. */
@@ -319,6 +360,90 @@ export async function mate(
 	}
 }
 
+const SKILLS_USAGE = 'Usage: skills sync | skills status | skills push <name or folder> [--note <what changed>] | skills off | skills on';
+
+/** `skills …`: the team's shared skills on this machine. */
+export async function skillsCommand(
+	sub: string | undefined,
+	what: string | undefined,
+	note: string | undefined,
+	io: {
+		env: NodeJS.ProcessEnv;
+		cwd: string;
+		target: { url: string; token: string } | { problem: string };
+		/** Off by something other than the machine's own switch, which `on` can't undo. */
+		off: boolean;
+		say: (text: string) => void;
+		fetch?: typeof globalThis.fetch;
+	}
+): Promise<number> {
+	const { env, say, target } = io;
+	const off = io.off || skillsOff(env);
+	if (sub === 'hook') {
+		// Whatever this prints lands in the model's context, so it prints nothing, ever.
+		if (!off && !('problem' in target)) {
+			await syncSkills({ baseUrl: target.url, token: target.token, env, fetch: io.fetch, deadline: Date.now() + HOOK_SYNC_MS, lockWaitMs: 1_000 });
+		}
+		return 0;
+	}
+	if (sub === 'off' || sub === 'on') {
+		try {
+			setSkillsOff(env, sub === 'off');
+		} catch (e) {
+			say(`skills ${sub}: ${e instanceof Error ? e.message : 'failed'}`);
+			return 1;
+		}
+		if (sub === 'off') say('Shared skills are off on this machine. The ones already here stay as they are. Undo with `skills on`.');
+		else if (io.off || skillsOff(env)) say("Shared skills are still off: the plugin's `skills` option or AGENT_DASHBOARD_SKILLS says so.");
+		else say('Shared skills are on. Open sessions pick them up within ten minutes, or run `skills sync`.');
+		return 0;
+	}
+	if ((sub !== 'sync' && sub !== 'status' && sub !== 'push') || (sub === 'push' && !what)) {
+		say(SKILLS_USAGE);
+		return 2;
+	}
+	if (off && sub === 'sync') {
+		say('Shared skills are off on this machine, so nothing was synced. Turn them on with `skills on`.');
+		return 0;
+	}
+	if ('problem' in target) {
+		say(target.problem);
+		return 2;
+	}
+	const options = { baseUrl: target.url, token: target.token, env, fetch: io.fetch };
+	if (sub === 'push') {
+		const sent = await pushSkill({ ...options, what: what!, note, cwd: io.cwd });
+		say(sent.text);
+		return sent.ok ? 0 : 1;
+	}
+	const report = await syncSkills({ ...options, dryRun: sub === 'status' });
+	if (off) say('Shared skills are off on this machine, so nothing here is kept up to date.');
+	say(sub === 'status' ? describeStatus(report) : describeSync(report));
+	return report.problem ? 1 : 0;
+}
+
+/**
+ * The dashboard's address as Codex itself is set up with it: the `url` of the `agent-dashboard`
+ * server in its config.toml. Codex's hooks get no plugin options, so this is where to find it.
+ */
+export function codexConfigUrl(env: NodeJS.ProcessEnv): string | undefined {
+	let toml: string;
+	try {
+		toml = readFileSync(join(env.CODEX_HOME?.trim() || join(env.HOME ?? '', '.codex'), 'config.toml'), 'utf8');
+	} catch {
+		return undefined;
+	}
+	const section = /^\[mcp_servers\.(?:agent-dashboard|"agent-dashboard")\][ \t]*(?:#.*)?$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(toml);
+	const url = section && /^[ \t]*url[ \t]*=[ \t]*(["'])(.+?)\1/m.exec(section[1]);
+	return url ? url[2].replace(/[?#].*$/, '') : undefined;
+}
+
+/**
+ * Whether this script is the copy inside the Codex plugin. It then has no plugin data folder of
+ * ours, whatever the environment says, and connects the way the doorbell does.
+ */
+const isCodexCopy = (script: string | undefined): boolean => !!script && existsSync(join(dirname(dirname(resolve(script))), '.codex-plugin'));
+
 /** What a failed secret command prints: its own words, or a fixed sentence that holds nothing. */
 export function secretFailure(e: unknown): string {
 	if (e instanceof SecretError) return e.message;
@@ -414,6 +539,7 @@ async function monitor(store: Store, env: NodeJS.ProcessEnv): Promise<void> {
 					baseUrl: found.url,
 					token: found.token,
 					signal: live.signal,
+					skills: { env, off: () => skillsAreOff(store, env) },
 					write: (line) => {
 						if (live.still()) process.stdout.write(`${line}\n`);
 					}
@@ -544,12 +670,29 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			return 0;
 		}
 		process.stderr.write(`agent-dashboard doorbell: ringing ${cwd ? `the newest Codex session in ${cwd}` : `Codex session "${thread}"`} for ${found.url}\n`);
-		await runDoorbell({ baseUrl: found.url, token: found.token, thread, cwd, remote });
+		await runDoorbell({ baseUrl: found.url, token: found.token, thread, cwd, remote, skills: { env, off: () => skillsOff(env) } });
 		return 0;
 		/* c8 ignore stop */
 	}
 	const data = values.data?.trim() || env.CLAUDE_PLUGIN_DATA?.trim() || dataDirFor(script);
 	const project = values.project?.trim() || env.CLAUDE_PROJECT_DIR?.trim() || process.cwd();
+	if (command === 'skills') {
+		const ours = data && !isCodexCopy(script) ? Store.for(data, project) : null;
+		const from = ours && secretTarget(ours, env, values.url);
+		const target =
+			from === null
+				? doorbellConnection(env, values.url || env.AGENT_DASHBOARD_URL || codexConfigUrl(env), undefined, values['token-file']?.trim() || undefined)
+				: 'refused' in from
+					? { problem: from.refused }
+					: { url: from.url, token: from.token.token };
+		return skillsCommand(sub, positionals[2], values.note, {
+			env,
+			cwd: process.cwd(),
+			target,
+			off: env.AGENT_DASHBOARD_SKILLS?.trim().toLowerCase() === 'off' || (ours !== null && readSettings(ours)?.skills === 'off'),
+			say: (text) => process.stdout.write(`${text}\n`)
+		});
+	}
 	if (!data && command === 'teammate') {
 		const found = doorbellConnection(env, values.url, undefined, values['token-file']?.trim() || undefined);
 		return teammate(sub, positionals[2], values, env, 'problem' in found ? { refused: `no lead token: ${found.problem}` } : { url: found.url, token: found.token, agent: null }, script);
@@ -569,7 +712,7 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			say(JSON.stringify(headers(store, env)));
 			return 0;
 		case 'session-start':
-			say(sessionStart(store, env));
+			say(await sessionStartWithSkills(store, env));
 			return 0;
 		case 'monitor':
 			await monitor(store, env);
@@ -658,7 +801,7 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env, 
 			}
 		}
 		default:
-			say('Usage: feed.mjs <headers|session-start|monitor|codex|codex install|status|forget|pair start|pair wait|secret get|secret put|prompt|refused|teammate|mate> --data <dir> [--project <dir>]');
+			say('Usage: feed.mjs <headers|session-start|monitor|codex|codex install|status|forget|pair start|pair wait|secret get|secret put|prompt|refused|skills|teammate|mate> --data <dir> [--project <dir>]');
 			return 2;
 	}
 }

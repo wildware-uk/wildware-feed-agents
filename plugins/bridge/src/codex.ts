@@ -37,6 +37,7 @@ import { realpathSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { runBridge } from './bridge';
+import { keepSkillsSynced, type HostedSkills } from './skills';
 import { oneLine } from './monitor';
 import { connectSocket, daemonSocketPath, parseEndpoint, RpcError, spawnStdio, type AppServer, type Endpoint } from './codex-rpc';
 
@@ -706,6 +707,8 @@ export type DoorbellOptions = {
 	signal?: AbortSignal;
 	burstMs?: number;
 	onDelivered?: (route: Route, count: number) => void;
+	/** Keep the team's shared skills synced meanwhile (`./skills.ts`). It never rings the session. */
+	skills?: HostedSkills;
 };
 
 /** Read the dashboard until stopped, ringing the Codex session for what arrives. */
@@ -728,12 +731,15 @@ export async function runDoorbell(options: DoorbellOptions): Promise<void> {
 		onDelivered: options.onDelivered
 	});
 
+	const { baseUrl, token, fetch } = options;
+	const skills = options.skills && keepSkillsSynced({ baseUrl, token, fetch, log, ...options.skills });
 	bell.start();
 	try {
 		await runBridge({
-			baseUrl: options.baseUrl,
-			token: options.token,
-			fetch: options.fetch,
+			baseUrl,
+			token,
+			fetch,
+			onSkillUpdated: skills?.changed,
 			sleep: options.sleep,
 			signal: options.signal,
 			log,
@@ -741,6 +747,7 @@ export async function runDoorbell(options: DoorbellOptions): Promise<void> {
 		});
 		await bell.finish();
 	} finally {
+		skills?.stop();
 		bell.stop();
 	}
 }

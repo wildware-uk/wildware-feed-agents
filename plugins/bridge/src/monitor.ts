@@ -35,6 +35,7 @@
  * log line would become a notification.
  */
 import { runBridge } from './bridge';
+import { keepSkillsSynced, type HostedSkills } from './skills';
 
 /** How much of a message body one notification carries. */
 export const LINE_MAX = 300;
@@ -67,6 +68,8 @@ export type MonitorOptions = {
 	fetch?: typeof globalThis.fetch;
 	sleep?: (ms: number) => Promise<void>;
 	signal?: AbortSignal;
+	/** Keep the team's shared skills synced meanwhile (`./skills.ts`). It never writes a line. */
+	skills?: HostedSkills;
 };
 
 /**
@@ -120,16 +123,23 @@ export async function runMonitor(options: MonitorOptions): Promise<void> {
 		}
 	};
 
-	await runBridge({
-		baseUrl: options.baseUrl,
-		token: options.token,
-		fetch: options.fetch,
-		sleep: options.sleep,
-		signal: options.signal,
-		log,
-		notify: (content) => {
-			write(oneLine(content));
-			return Promise.resolve();
-		}
-	});
+	const { baseUrl, token, fetch } = options;
+	const skills = options.skills && keepSkillsSynced({ baseUrl, token, fetch, log: diagnose, ...options.skills });
+	try {
+		await runBridge({
+			baseUrl,
+			token,
+			fetch,
+			sleep: options.sleep,
+			signal: options.signal,
+			log,
+			onSkillUpdated: skills?.changed,
+			notify: (content) => {
+				write(oneLine(content));
+				return Promise.resolve();
+			}
+		});
+	} finally {
+		skills?.stop();
+	}
 }

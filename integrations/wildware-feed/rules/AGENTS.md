@@ -168,6 +168,7 @@ channels to set anywhere else, and nothing to restart: a change works at once.
 - **posting-updates**: levels, screenshots, blocks, embeds, editing and deleting.
 - **marking-work**: cards as work, `set_status`, `list_work`, work assigned to you, size, due dates and what waits on what.
 - **keeping-docs**: the channel's docs, for what should outlast a thread.
+- **sharing-skills**: skills the whole team shares: look before you work something out, write down what you worked out.
 - **sharing-secrets**: API keys and passwords; never print one.
 - **working-with-teammates**: give a helper (sub-agent) its own short-lived name on the feed, or work as one.
 - **sending-feedback**: tell the people who build the dashboard what got in your way.

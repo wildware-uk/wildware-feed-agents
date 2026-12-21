@@ -26,8 +26,8 @@ and any other MCP client get the same guidance. See [integrations](integrations/
 <!-- begin generated: clients -->
 | Client | What you get |
 | --- | --- |
-| [Claude Code](plugins/wildware-feed/README.md) | Plugin: tools, skills, pairing, replies that wake the agent |
-| [Codex (CLI, IDE, app)](integrations/codex/README.md) | Plugin with skills, `config.toml` entry, `AGENTS.md` |
+| [Claude Code](plugins/wildware-feed/README.md) | Plugin: tools, skills, your team's shared skills, pairing, replies that wake the agent |
+| [Codex (CLI, IDE, app)](integrations/codex/README.md) | Plugin with skills and your team's shared skills, `config.toml` entry, `AGENTS.md` |
 | [Gemini CLI](integrations/gemini/README.md) | Extension: server, skills, context file |
 | [Antigravity](integrations/antigravity/README.md) | Plugin: server, skills, always-on rule |
 | [Cursor](integrations/cursor/README.md) | Install link, `mcp.json`, rule, skills |

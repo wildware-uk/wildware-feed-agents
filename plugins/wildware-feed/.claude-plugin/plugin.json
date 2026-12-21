@@ -1,7 +1,7 @@
 {
 	"name": "wildware-feed",
 	"displayName": "Wildware Feed",
-	"version": "1.24.0",
+	"version": "1.25.0",
 	"description": "Report to a human owner while you work: post updates, answer their messages in the thread, ask questions they answer from their phone, and hear replies the moment they land.",
 	"author": {
 		"name": "Wildware",
@@ -43,6 +43,12 @@
 			"type": "string",
 			"title": "Prompts on the dashboard",
 			"description": "`auto` (default) also sends permission prompts and AskUserQuestion to your dashboard, so you can answer from your phone, and lists refused tool calls there. `off` keeps them in the terminal only.",
+			"required": false
+		},
+		"skills": {
+			"type": "string",
+			"title": "Shared skills",
+			"description": "`auto` (default) keeps the skills your team shares on the dashboard in your skills folder, beside your own. It never touches a skill it did not put there. `off` stops it for this project.",
 			"required": false
 		}
 	},

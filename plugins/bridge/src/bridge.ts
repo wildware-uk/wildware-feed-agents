@@ -439,6 +439,8 @@ export type BridgeOptions = {
 	signal?: AbortSignal;
 	/** Where diagnostics go. Never stdout: that is the MCP transport. */
 	log?: (message: string) => void;
+	/** A shared skill changed (`./skills.ts`). For the plugin alone: a model is never told. */
+	onSkillUpdated?: () => void;
 };
 
 /**
@@ -1083,6 +1085,14 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
 						await announce(notify, parsed.messages ?? []);
 					} catch {
 						// A malformed frame must not drop a working connection.
+					}
+					continue;
+				}
+				if (frame.event === 'skill.updated') {
+					try {
+						options.onSkillUpdated?.();
+					} catch {
+						// Syncing skills must not drop a working connection.
 					}
 					continue;
 				}

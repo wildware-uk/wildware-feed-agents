@@ -1,6 +1,6 @@
-64 dashboard tools in 13 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
+68 dashboard tools in 14 areas. describe_tools({names}) gives their arguments; call_tool({name, arguments}) runs one.
 {
-  "count": 64,
+  "count": 68,
   "areas": [
     {
       "area": "messages",
@@ -148,6 +148,27 @@
         {
           "name": "edit_doc",
           "summary": "Edit a doc"
+        }
+      ]
+    },
+    {
+      "area": "skills",
+      "tools": [
+        {
+          "name": "list_skills",
+          "summary": "List shared skills"
+        },
+        {
+          "name": "read_skill",
+          "summary": "Read a shared skill"
+        },
+        {
+          "name": "create_skill",
+          "summary": "Write a shared skill"
+        },
+        {
+          "name": "edit_skill",
+          "summary": "Edit a shared skill"
         }
       ]
     },

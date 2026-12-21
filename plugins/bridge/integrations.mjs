@@ -63,6 +63,11 @@ function dropSection(text, heading, where) {
 	return text.slice(0, start + 1) + text.slice(next + 1);
 }
 
+/** How a skill says to run the plugin's script, and what it says where there is no such plugin. */
+const PLUGIN_SCRIPT = '`node "${CLAUDE_PLUGIN_ROOT}/bin/feed.mjs" --data "${CLAUDE_PLUGIN_DATA}"`.';
+const CHECKOUT_SCRIPT = '`node <wildware-feed-agents checkout>/plugins/wildware-feed/bin/feed.mjs` (Node 20 or newer).';
+const SIGN_IN = '`AGENT_DASHBOARD_TOKEN` or `~/.config/wildware-feed/token`, and `AGENT_DASHBOARD_URL` (or `--url`).';
+
 /**
  * What changes for a client that is not Claude Code: no monitor, no channel, no plugin
  * script. Each edit names the exact text it expects, so a master edit that moves it
@@ -77,13 +82,8 @@ const NEUTRAL_EDITS = {
 	'working-with-the-feed': (t, w) => swap(t, 'a message, monitor line or channel event arrived.', 'a message arrived.', w),
 	'sharing-secrets': (t, w) => dropSection(t, '## With the Claude Code plugin', w),
 	'asking-the-owner': (t, w) => dropSection(t, '## With the Claude Code plugin: prompts reach the dashboard too', w),
-	'working-with-teammates': (t, w) =>
-		swap(
-			dropSection(t, '## With a Monitor tool (Claude Code)', w),
-			'`node "${CLAUDE_PLUGIN_ROOT}/bin/feed.mjs" --data "${CLAUDE_PLUGIN_DATA}"`.',
-			'`node <wildware-feed-agents checkout>/plugins/wildware-feed/bin/feed.mjs` (Node 20 or newer). The lead signs in with\n`AGENT_DASHBOARD_TOKEN` or `~/.config/wildware-feed/token`, and `AGENT_DASHBOARD_URL` (or `--url`).',
-			w
-		)
+	'working-with-teammates': (t, w) => swap(dropSection(t, '## With a Monitor tool (Claude Code)', w), PLUGIN_SCRIPT, `${CHECKOUT_SCRIPT} The lead signs in with\n${SIGN_IN}`, w),
+	'sharing-skills': (t, w) => swap(t, PLUGIN_SCRIPT, `${CHECKOUT_SCRIPT} It signs in with\n${SIGN_IN}`, w)
 };
 
 /** The skills as any Agent Skills client reads them: `{ name: { 'SKILL.md': text, ...extras } }`. */
@@ -191,6 +191,23 @@ function manifest() {
 	return JSON.parse(read('plugins/wildware-feed/.claude-plugin/plugin.json'));
 }
 
+/** Not Codex's default place, hooks/hooks.json: the folder is other clients' package too, and this is for Codex alone. */
+const CODEX_HOOKS = 'codex/hooks.json';
+
+/**
+ * Codex runs this when a session starts, once the person has trusted it: it syncs the team's
+ * shared skills into ~/.agents/skills. Codex trusts
+ * the script's own bytes, so a release that changes it is asked about again. It prints nothing, since Codex gives a hook's output to
+ * the model, and it stops itself well inside the timeout.
+ */
+function codexHooks() {
+	return {
+		hooks: {
+			SessionStart: [{ hooks: [{ type: 'command', command: 'node "${PLUGIN_ROOT}/bin/feed.mjs" skills hook', timeout: 10, statusMessage: "Syncing your team's shared skills" }] }]
+		}
+	};
+}
+
 function packageFiles() {
 	const m = manifest();
 	const about = {
@@ -204,7 +221,10 @@ function packageFiles() {
 		keywords: m.keywords.filter((k) => k !== 'channel')
 	};
 	const files = {
-		'.codex-plugin/plugin.json': json({ ...about, skills: './skills/' }),
+		'.codex-plugin/plugin.json': json({ ...about, skills: './skills/', hooks: `./${CODEX_HOOKS}` }),
+		[CODEX_HOOKS]: json(codexHooks()),
+		// A plugin is installed on its own, so it carries its own copy of the script: run build.mjs first.
+		'bin/feed.mjs': read('plugins/wildware-feed/bin/feed.mjs'),
 		'.antigravity-plugin/plugin.json': json({ ...about, displayName: m.displayName }),
 		'mcp_config.json': json({
 			mcpServers: {
@@ -287,8 +307,8 @@ const MCP_REMOTE = '0.16.0';
 
 /** The clients the READMEs list, in the order they list them. */
 const CLIENTS = [
-	['Claude Code', 'Plugin: tools, skills, pairing, replies that wake the agent', 'plugins/wildware-feed/README.md'],
-	['Codex (CLI, IDE, app)', 'Plugin with skills, `config.toml` entry, `AGENTS.md`', 'integrations/codex/README.md'],
+	['Claude Code', 'Plugin: tools, skills, your team\'s shared skills, pairing, replies that wake the agent', 'plugins/wildware-feed/README.md'],
+	['Codex (CLI, IDE, app)', 'Plugin with skills and your team\'s shared skills, `config.toml` entry, `AGENTS.md`', 'integrations/codex/README.md'],
 	['Gemini CLI', 'Extension: server, skills, context file', 'integrations/gemini/README.md'],
 	['Antigravity', 'Plugin: server, skills, always-on rule', 'integrations/antigravity/README.md'],
 	['Cursor', 'Install link, `mcp.json`, rule, skills', 'integrations/cursor/README.md'],

@@ -9,6 +9,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CAPABILITIES, CHANNEL_NAME, INSTRUCTIONS, runBridge } from './bridge';
 import { CLAIM_EVERY_MS, stampClaim } from './claim';
 import { follow } from './follow';
+import { keepSkillsSynced, type HostedSkills } from './skills';
 
 /** Build the MCP server half: the capability declaration and nothing else. */
 export function createChannelServer(): Server {
@@ -27,11 +28,15 @@ export function createChannelServer(): Server {
  * a restart: the channel is already connected to Claude Code and simply waits.
  * It keeps asking while connected, so a project unpaired or paired elsewhere
  * mid-session stops hearing the old dashboard too.
+ *
+ * `skills`, when given, keeps the team's shared skills synced for as long as the
+ * stream is open (`./skills.ts`).
  */
 export async function main(
 	env: NodeJS.ProcessEnv = process.env,
 	token: () => string | null = () => env.AGENT_DASHBOARD_TOKEN?.trim() || null,
-	waitMs = 5_000
+	waitMs = 5_000,
+	hosted?: HostedSkills
 ): Promise<void> {
 	const baseUrl = env.AGENT_DASHBOARD_URL?.trim();
 	if (!baseUrl) {
@@ -62,12 +67,15 @@ export async function main(
 			stampClaim(env);
 			const claim = setInterval(() => stampClaim(env), CLAIM_EVERY_MS);
 			claim.unref?.();
+			const log = (message: string) => void process.stderr.write(`agent-dashboard channel: ${message}\n`);
+			const skills = hosted && keepSkillsSynced({ baseUrl, token: opened, log, ...hosted });
 			try {
 				await runBridge({
 					baseUrl,
 					token: opened,
 					signal: live.signal,
-					log: (message) => process.stderr.write(`agent-dashboard channel: ${message}\n`),
+					log,
+					onSkillUpdated: skills?.changed,
 					notify: (content, meta) =>
 						live.still()
 							? mcp.notification({ method: 'notifications/claude/channel', params: { content, meta } })
@@ -75,6 +83,7 @@ export async function main(
 				});
 			} finally {
 				clearInterval(claim);
+				skills?.stop();
 			}
 			if (live.signal.aborted) {
 				process.stderr.write("agent-dashboard channel: this project's token changed; reconnecting when it has one\n");

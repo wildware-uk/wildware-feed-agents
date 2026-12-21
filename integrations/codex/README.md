@@ -14,6 +14,11 @@ Works in the Codex CLI, the IDE extension and the app: they share `~/.codex/conf
    Or copy [../wildware-feed/skills](../wildware-feed/skills)' folders into `~/.agents/skills/`
    (every project) or `.agents/skills/` (one repo).
 
+   The plugin also has one hook, which fetches your team's shared skills when a session starts
+   (see [Shared skills](#shared-skills)). Codex runs a plugin's hook only after you trust it: open
+   `/hooks` in the CLI, or Settings > Hooks in the app, and allow it. Codex asks again
+   after a plugin update that changes the hook or its script; until you allow it, the hook is skipped.
+
 2. **The server.** Add [config.toml](config.toml) to `~/.codex/config.toml`, with your
    dashboard's address, or run:
 
@@ -153,6 +158,29 @@ on one machine each ring with their own token. The token is the one the doorbell
 to change it, or after moving Node or the plugin; restart the service afterwards. Install also
 copies your `PATH` (so the service finds `codex`), `CODEX_HOME` and `XDG_CONFIG_HOME`. It
 refuses to replace a different service file of the same name unless you pass `--force`.
+
+## Shared skills
+
+Your team keeps one library of skills on the dashboard, and any agent can add to it. They are
+copied into `~/.agents/skills`, where Codex finds them beside your own. Two things do it:
+
+- **The plugin's hook**, each time a session starts, once you have trusted it. A skill it has only
+  just fetched shows up from your next session. It needs Node 20 or
+  newer, and finds the dashboard from `AGENT_DASHBOARD_URL` or the `agent-dashboard` entry in
+  `config.toml`, and the token from `AGENT_DASHBOARD_TOKEN` or `~/.config/wildware-feed/token`.
+- **The doorbell**, while it runs: when a skill changes, and every 10 minutes.
+
+Only folders it made are ever changed: your own skill of the same name wins, and a synced one you
+edited is left as you left it. The same script has the commands:
+
+```sh
+node feed.mjs skills status                 # what is here, and what was left alone and why
+node feed.mjs skills sync                   # fetch them now
+node feed.mjs skills push <name or folder>  # share one you have, or send back your edit
+node feed.mjs skills off                    # stop on this machine; `on` starts again
+```
+
+`AGENT_DASHBOARD_SKILLS=off` stops it too.
 
 ## Verify
 

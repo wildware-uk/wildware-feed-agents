@@ -1,0 +1,16 @@
+{
+	"hooks": {
+		"SessionStart": [
+			{
+				"hooks": [
+					{
+						"type": "command",
+						"command": "node \"${PLUGIN_ROOT}/bin/feed.mjs\" skills hook",
+						"timeout": 10,
+						"statusMessage": "Syncing your team's shared skills"
+					}
+				]
+			}
+		]
+	}
+}

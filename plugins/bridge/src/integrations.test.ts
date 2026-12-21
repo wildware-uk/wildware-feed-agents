@@ -100,8 +100,8 @@ describe('skills for other clients', () => {
 	it('say nothing only Claude Code has: no plugin script, monitor, channel events or /mcp', () => {
 		// A feed channel (where cards are posted) is fine; the Claude Code channel is not.
 		for (const [path, text] of all) {
-			// working-with-teammates is about the script itself, which Codex runs too (as for the doorbell).
-			const script = path.startsWith('working-with-teammates/') ? '' : 'feed\\.mjs|';
+			// These two are about the script itself, which Codex runs too (as for the doorbell).
+			const script = /^(working-with-teammates|sharing-skills)\//.test(path) ? '' : 'feed\\.mjs|';
 			expect(text, path).not.toMatch(new RegExp(`CLAUDE_|${script}\\/plugin\\b|monitor|channel event|<channel|dashboard-channel|claude mcp|\`\\/mcp\``));
 		}
 	});
@@ -137,6 +137,20 @@ describe('the packages', () => {
 			const m = JSON.parse(files[`${gen.PACKAGE}/${path}`]);
 			expect([m.name, m.version], path).toEqual([manifest.name, manifest.version]);
 		}
+	});
+
+	it('the Codex plugin syncs shared skills when a session starts, with a script it carries itself', () => {
+		const plugin = JSON.parse(files[`${gen.PACKAGE}/.codex-plugin/plugin.json`]);
+		// Every path in a Codex manifest starts ./ and stays inside the plugin.
+		expect(plugin.hooks).toMatch(/^\.\/[\w./-]+\.json$/);
+		const hooks = JSON.parse(files[`${gen.PACKAGE}/${plugin.hooks.slice(2)}`]).hooks;
+		expect(Object.keys(hooks)).toEqual(['SessionStart']);
+		const [hook] = hooks.SessionStart[0].hooks;
+		const script = /"\$\{PLUGIN_ROOT\}\/([^"]+)" skills hook$/.exec(hook.command)![1];
+		expect(files[`${gen.PACKAGE}/${script}`]).toBe(read('plugins/wildware-feed/bin/feed.mjs'));
+		expect(hook.timeout).toBeGreaterThanOrEqual(10);
+		// The other clients that read this folder look here for hooks of their own.
+		expect(existsSync(resolve(ROOT, gen.PACKAGE, 'hooks'))).toBe(false);
 	});
 
 	it('the Codex marketplace points at the package', () => {

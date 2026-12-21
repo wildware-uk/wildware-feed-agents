@@ -7,7 +7,7 @@
  */
 import { parseArgs } from 'node:util';
 import { main } from './channel';
-import { claimEnv, readSettings } from './cli';
+import { claimEnv, readSettings, skillsAreOff } from './cli';
 import { Store } from './store';
 
 const { values } = parseArgs({ args: process.argv.slice(2), options: { data: { type: 'string' }, project: { type: 'string' } } });
@@ -22,4 +22,4 @@ const env = claimEnv(store, {
 	...process.env,
 	AGENT_DASHBOARD_URL: process.env.AGENT_DASHBOARD_URL?.trim() || settings?.url || ''
 });
-await main(env, () => store.resolve(env, env.AGENT_DASHBOARD_URL)?.token ?? null);
+await main(env, () => store.resolve(env, env.AGENT_DASHBOARD_URL)?.token ?? null, undefined, { env, off: () => skillsAreOff(store, env) });

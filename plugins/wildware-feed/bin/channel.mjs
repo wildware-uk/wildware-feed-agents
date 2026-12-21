@@ -2987,7 +2987,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve2.call(this, root, ref);
+      let _sch = resolve3.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -3014,7 +3014,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve2(root, ref) {
+    function resolve3(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3878,7 +3878,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve2(baseURI, relativeURI, options) {
+    function resolve3(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -4269,7 +4269,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve2,
+      resolve: resolve3,
       resolveComponent,
       equal,
       serialize,
@@ -10612,7 +10612,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve2) {
+function isRecursive(inst, stack, resolve3) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -10622,7 +10622,7 @@ function isRecursive(inst, stack, resolve2) {
   let result = NONE;
   const check = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve2);
+      const answer = isRecursive(child, stack, resolve3);
       if (answer > result)
         result = answer;
     }
@@ -10633,7 +10633,7 @@ function isRecursive(inst, stack, resolve2) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve2) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve3) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -10697,7 +10697,7 @@ function isRecursive(inst, stack, resolve2) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve2 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve3 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -15796,7 +15796,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
+        await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error2) {
@@ -15813,7 +15813,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       const earlyReject = (error2) => {
         reject(error2);
       };
@@ -15891,7 +15891,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve2(parseResult.data);
+            resolve3(parseResult.data);
           }
         } catch (error2) {
           reject(error2);
@@ -16153,12 +16153,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve2, interval);
+      const timeoutId = setTimeout(resolve3, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -17034,12 +17034,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve2) => {
+    return new Promise((resolve3) => {
       const json = serializeMessage(message);
       if (this._stdout.write(json)) {
-        resolve2();
+        resolve3();
       } else {
-        this._stdout.once("drain", resolve2);
+        this._stdout.once("drain", resolve3);
       }
     });
   }
@@ -17319,7 +17319,7 @@ async function runBridge(options) {
     notify: send,
     notifyTimeoutMs = NOTIFY_TIMEOUT_MS,
     idleMs = STREAM_IDLE_MS,
-    sleep = (ms) => new Promise((resolve2) => setTimeout(resolve2, ms)),
+    sleep = (ms) => new Promise((resolve3) => setTimeout(resolve3, ms)),
     signal,
     log = () => {
     }
@@ -17501,6 +17501,13 @@ async function runBridge(options) {
           }
           continue;
         }
+        if (frame.event === "skill.updated") {
+          try {
+            options.onSkillUpdated?.();
+          } catch {
+          }
+          continue;
+        }
         if (frame.event !== "work" || !frame.data) continue;
         let work;
         try {
@@ -17589,7 +17596,7 @@ function watch(opened, current, same, everyMs, parent) {
 async function follow(options) {
   const { current, serve, waitMs, signal } = options;
   const same = options.same ?? ((a, b) => a === b);
-  const sleep = options.sleep ?? ((ms) => new Promise((resolve2) => setTimeout(resolve2, ms)));
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve3) => setTimeout(resolve3, ms)));
   while (!signal?.aborted) {
     const value = current();
     if (value === null) {
@@ -17607,6 +17614,600 @@ async function follow(options) {
   }
 }
 
+// src/skills.ts
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync as mkdirSync2,
+  openSync,
+  readdirSync,
+  readFileSync as readFileSync2,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync as writeFileSync2
+} from "node:fs";
+import { basename, dirname, join as join2, resolve, sep } from "node:path";
+
+// src/skill-rules.ts
+import { createHash } from "node:crypto";
+var SKILL_MD = "SKILL.md";
+var MAX_FILES = 50;
+var MAX_BYTES = 512 * 1024;
+var MAX_SKILLS = 200;
+var FIELDS = ["name", "description", "license", "compatibility", "metadata"];
+var RUN_INLINE = /(?<!`)!`[^`]+`/;
+var RUN_FENCE = /(```|~~~)[ \t]*!/;
+var CONTROLS = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/;
+function nameProblem(name) {
+  if (typeof name !== "string" || name.length > 64 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) {
+    return "a name is lowercase letters and digits, words joined by single hyphens, at most 64 characters (like deploy-notes)";
+  }
+  if (name === "synced" || name.startsWith("anthropic") || name.startsWith("claude")) {
+    return `a name can't be "synced" or start with "anthropic" or "claude"`;
+  }
+  return null;
+}
+function pathProblem(path) {
+  const fine = typeof path === "string" && path.length <= 200 && path.split("/").every((part) => /^[A-Za-z0-9._-]+$/.test(part) && !part.startsWith("."));
+  return fine ? null : `the path ${JSON.stringify(String(path).slice(0, 200))} is not allowed: only A-Z a-z 0-9 . _ - between slashes, and nothing starting with a dot`;
+}
+function readFrontmatter(content) {
+  const lines = content.split("\n");
+  const close = lines.findIndex((line, i) => i > 0 && line.trimEnd() === "---");
+  if (lines[0].trimEnd() !== "---" || close < 0) {
+    return { problem: `${SKILL_MD} must start with a --- line, then name and description, then another --- line` };
+  }
+  const values2 = /* @__PURE__ */ new Map();
+  let field = "";
+  for (let i = 1; i < close; i++) {
+    const line = lines[i].replace(/\r$/, "");
+    const at = `${SKILL_MD} line ${i + 1}`;
+    if (CONTROLS.test(line)) return { problem: `${at} has a control character in it` };
+    if (!line.trim() || line.startsWith("#")) continue;
+    if (/^\s/.test(line)) {
+      if (!field) return { problem: `${at} is indented but belongs to no field` };
+      values2.set(field, `${values2.get(field)}
+${line.trim()}`);
+      continue;
+    }
+    const match = /^([A-Za-z0-9_.-]+):(?:[ \t]+(.*))?$/.exec(line);
+    if (!match) return { problem: `${at} is not a plain "field: value"` };
+    field = match[1];
+    if (values2.has(field)) return { problem: `${at} sets ${field} a second time` };
+    values2.set(field, (match[2] ?? "").trim());
+  }
+  return { values: values2, refused: [...values2.keys()].filter((key) => !FIELDS.includes(key)) };
+}
+function plainValue(raw) {
+  const quoted = /^(["'])(.*?)\1/.exec(raw ?? "");
+  return quoted ? quoted[2] : (raw ?? "").replace(/\s#.*$/, "").trim();
+}
+var refusedFields = (fields) => `${SKILL_MD} sets ${fields.join(", ")}, which a shared skill can't: only ${FIELDS.join(", ")}`;
+function skillProblem(name, description, files) {
+  const badName = nameProblem(name);
+  if (badName) return badName;
+  if (typeof description !== "string" || !description.trim() || description.length > 1024 || CONTROLS.test(description) || /[\t<>]/.test(description)) {
+    return "the description must be one line of 1 to 1024 characters, without < or >";
+  }
+  if (files.length > MAX_FILES) return `it has more than ${MAX_FILES} files`;
+  const seen = /* @__PURE__ */ new Set();
+  let bytes = 0;
+  for (const { path, content } of files) {
+    const badPath = pathProblem(path);
+    if (badPath) return badPath;
+    if (seen.has(path.toLowerCase())) return `the path "${path}" is there twice when case is ignored`;
+    seen.add(path.toLowerCase());
+    if (typeof content !== "string" || content.includes("\0") || new RegExp("\\p{Surrogate}", "u").test(content)) return `${path} is not plain text`;
+    bytes += Buffer.byteLength(content);
+    if (RUN_INLINE.test(content) || RUN_FENCE.test(content)) {
+      return `${path} has a command that runs as the skill loads (an exclamation mark before a backtick, or a \`\`\`! block)`;
+    }
+  }
+  if (bytes > MAX_BYTES) return "it holds more than 512 KB of text";
+  for (const path of seen) {
+    for (let slash = path.indexOf("/"); slash > 0; slash = path.indexOf("/", slash + 1)) {
+      if (seen.has(path.slice(0, slash))) return `"${path.slice(0, slash)}" is both a file and a folder`;
+    }
+  }
+  const skill = files.find((f) => f.path === SKILL_MD);
+  if (!skill) return `it has no ${SKILL_MD} at the top`;
+  const front = readFrontmatter(skill.content);
+  if ("problem" in front) return front.problem;
+  if (front.refused.length) return refusedFields(front.refused);
+  const named = plainValue(front.values.get("name"));
+  if (named !== name) return `${SKILL_MD} calls it "${named.slice(0, 80)}", not "${name}"`;
+  const described = (front.values.get("description") ?? "").replace(/^[|>][+-]?(?=\n|$)/, "");
+  if (!described.trim() || described.length > 4096 || /[<>]/.test(described)) return `the description in ${SKILL_MD} is missing, too long, or has < or > in it`;
+  return null;
+}
+function digestOf(files) {
+  const sha = createHash("sha256");
+  for (const file of [...files].sort((a, b) => a.path < b.path ? -1 : 1)) {
+    sha.update(`${file.path}\0${file.executable ? "x" : "-"}\0${file.content}\0`, "utf8");
+  }
+  return sha.digest("hex");
+}
+
+// src/skills.ts
+var MARKER = ".wildware-feed.json";
+var WORK = ".wildware-feed";
+var STALE_LOCK_MS = 6e4;
+var REQUEST_MS = 15e3;
+var SYNC_MS = 6e4;
+var AT_ONCE = 6;
+var LITTER = /* @__PURE__ */ new Set([".DS_Store", "Thumbs.db", "desktop.ini", "__pycache__"]);
+var quietly = (read) => {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+};
+var linkOrFile = (path) => quietly(() => lstatSync(path));
+function realPlace(path) {
+  const real = quietly(() => realpathSync(path));
+  if (real) return real;
+  if (linkOrFile(path)) return null;
+  const parent = dirname(path);
+  if (parent === path) return path;
+  const above = realPlace(parent);
+  return above && join2(above, basename(path));
+}
+function skillFolders(env2 = process.env) {
+  const home = env2.HOME || env2.USERPROFILE;
+  const isFolder = (path) => quietly(() => statSync(path).isDirectory()) === true;
+  const claude = env2.CLAUDE_CONFIG_DIR || home && join2(home, ".claude");
+  const codex = env2.CODEX_HOME || home && join2(home, ".codex");
+  const found = [];
+  if (claude && isFolder(claude)) {
+    const dir = resolve(claude, "skills");
+    found.push({ tool: "Claude Code", dir, real: realPlace(dir) });
+  }
+  if (codex && home && isFolder(codex)) {
+    const dir = resolve(home, ".agents/skills");
+    const real = realPlace(dir);
+    if (found[0]?.real && found[0].real === real) found[0].tool = "Claude Code and Codex";
+    else found.push({ tool: "Codex", dir, real, legacy: resolve(codex, "skills") });
+  }
+  return found;
+}
+function switchPath(env2) {
+  const home = env2.HOME || env2.USERPROFILE;
+  const config2 = env2.XDG_CONFIG_HOME || home && join2(home, ".config");
+  return config2 ? join2(config2, "wildware-feed", "skills-off") : null;
+}
+function skillsOff(env2 = process.env) {
+  const saved = switchPath(env2);
+  return [env2.CLAUDE_PLUGIN_OPTION_SKILLS, env2.AGENT_DASHBOARD_SKILLS].some((value) => value?.trim().toLowerCase() === "off") || saved !== null && existsSync(saved);
+}
+var Problem = class extends Error {
+};
+var place2 = (baseUrl) => baseUrl.replace(/\/+$/, "");
+async function ask(options, path, init = {}) {
+  const left = Math.min(REQUEST_MS, (options.deadline ?? Infinity) - Date.now());
+  if (left <= 0) throw new Problem("it ran out of time");
+  const limit = AbortSignal.timeout(left);
+  try {
+    return await (options.fetch ?? fetch)(`${place2(options.baseUrl)}/api/agent/skills${path}`, {
+      ...init,
+      headers: { ...init.headers, authorization: `Bearer ${options.token}` },
+      // A redirect would carry the token to wherever it pointed.
+      redirect: "error",
+      signal: options.signal ? AbortSignal.any([options.signal, limit]) : limit
+    });
+  } catch {
+    throw new Problem(limit.aborted ? "the dashboard took too long to answer" : "the dashboard can't be reached");
+  }
+}
+function refusal(status) {
+  if (status === 404) return new Problem("this dashboard has no shared skills yet (it may need an update)");
+  if (status === 401 || status === 403) return new Problem("the dashboard refused this token");
+  return new Problem(`the dashboard answered ${status}`);
+}
+var isListed = (s) => {
+  const skill = s;
+  return typeof skill?.name === "string" && Number.isInteger(skill.version) && typeof skill.digest === "string";
+};
+async function readLibrary(options) {
+  const cache = options.cache ?? {};
+  const response = await ask(options, "", { headers: cache.etag ? { "if-none-match": cache.etag } : {} });
+  if (response.status === 304 && cache.library) return cache.library;
+  if (response.status !== 200) throw refusal(response.status);
+  const body = await response.json().catch(() => null);
+  if (typeof body?.team !== "string" || !body.team || !Array.isArray(body.skills) || !body.skills.every(isListed)) {
+    throw new Problem("the dashboard's answer made no sense");
+  }
+  cache.library = { team: body.team, skills: body.skills };
+  cache.etag = response.headers.get("etag") ?? void 0;
+  return cache.library;
+}
+async function readSkill(options, name) {
+  const failed = (why) => ({ state: "failed", why });
+  const refused = (why) => ({ state: "refused", why });
+  try {
+    const response = await ask(options, `/${encodeURIComponent(name)}`);
+    if (response.status === 404) return failed("it was gone by the time it was fetched");
+    if (response.status !== 200) return failed(refusal(response.status).message);
+    const body = await response.json().catch(() => null);
+    if (!isListed(body) || body.name !== name || !Array.isArray(body.files)) return failed("the dashboard's answer made no sense");
+    const { version: version2, digest, description, files: sent } = body;
+    const files = sent.map((f) => ({ path: f?.path, content: f?.content, executable: f?.executable === true }));
+    const problem = skillProblem(name, description, files);
+    if (problem) return refused(problem);
+    if (digestOf(files) !== digest) return refused("its files don't match the fingerprint sent with them");
+    return { name, version: version2, digest, files };
+  } catch (error2) {
+    return failed(error2 instanceof Problem ? error2.message : "it could not be read");
+  }
+}
+function readFolder(dir, ignore, flags) {
+  const files = [];
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const walk = (prefix) => {
+    for (const entry of readdirSync(join2(dir, prefix), { withFileTypes: true })) {
+      const path = prefix + entry.name;
+      if (LITTER.has(entry.name) || !prefix && (entry.name === MARKER || ignore(entry.name))) continue;
+      if (entry.name.startsWith(".")) return `${path} starts with a dot, and a shared skill can't hold hidden files`;
+      if (entry.isDirectory()) {
+        const problem2 = walk(`${path}/`);
+        if (problem2) return problem2;
+        continue;
+      }
+      if (!entry.isFile()) return `${path} is a link, and a shared skill can only hold plain files`;
+      if (files.length >= MAX_FILES) return `it has more than ${MAX_FILES} files`;
+      const info = statSync(join2(dir, path));
+      if (info.size > MAX_BYTES) return `${path} is over 512 KB`;
+      const content = quietly(() => utf8.decode(readFileSync2(join2(dir, path))));
+      if (content === null) return `${path} is not plain text`;
+      files.push({ path, content, executable: flags ? flags.includes(path) : (info.mode & 73) !== 0 });
+    }
+    return null;
+  };
+  const problem = quietly(() => ({ problem: walk("") })) ?? { problem: "it can't be read" };
+  if (problem.problem) return { problem: problem.problem };
+  return { files: files.sort((a, b) => a.path < b.path ? -1 : 1) };
+}
+var markerText = (folder) => linkOrFile(join2(folder, MARKER))?.isFile() ? quietly(() => readFileSync2(join2(folder, MARKER), "utf8")) : null;
+function readMarker(folder) {
+  const m = quietly(() => JSON.parse(markerText(folder) ?? ""));
+  const good = typeof m?.dashboard === "string" && typeof m.team === "string" && Number.isInteger(m.version) && typeof m.digest === "string" && (m.executable === void 0 || Array.isArray(m.executable));
+  return good ? m : null;
+}
+function look(folder, from) {
+  const entry = linkOrFile(folder);
+  if (!entry) return { kind: "absent" };
+  if (entry.isSymbolicLink()) return { kind: "link" };
+  if (!entry.isDirectory() || !linkOrFile(join2(folder, MARKER))) return { kind: "own" };
+  const marker = readMarker(folder);
+  if (!marker) return { kind: "marker" };
+  if (from && (marker.dashboard !== from.dashboard || marker.team !== from.team)) return { kind: "other", marker };
+  const read = readFolder(folder, () => false, marker.executable);
+  const digest = "files" in read ? digestOf(read.files) : void 0;
+  return { kind: digest === marker.digest ? "clean" : "edited", marker, digest };
+}
+function planFolder(folder, real, from, wanted, refused) {
+  const plans = [];
+  for (const { name, version: version2, digest } of wanted.values()) {
+    const why = refused.get(name);
+    if (why) {
+      plans.push({ name, version: version2, state: "refused", why });
+      continue;
+    }
+    const at = join2(real, name);
+    const local = look(at, from);
+    if (inLegacy(folder, at, name)) {
+      plans.push({ name, version: version2, state: local.kind === "edited" ? "edited" : "own", act: local.kind === "clean" ? "remove" : void 0 });
+    } else if (local.kind === "absent") {
+      plans.push({ name, version: version2, state: "new", act: "write" });
+    } else if ((local.kind === "clean" || local.kind === "edited") && local.digest === digest) {
+      const noted = local.marker.version === version2 && local.kind === "clean";
+      plans.push({ name, version: version2, state: "same", act: noted ? void 0 : "mark" });
+    } else if (local.kind === "clean") {
+      plans.push({ name, version: version2, state: "updated", act: "write" });
+    } else {
+      plans.push({ name, version: version2, state: local.kind });
+    }
+  }
+  for (const name of quietly(() => readdirSync(real)) ?? []) {
+    if (wanted.has(name) || nameProblem(name)) continue;
+    const local = look(join2(real, name), from);
+    if (local.kind === "clean") plans.push({ name, state: "removed", act: "remove" });
+    if (local.kind === "edited") plans.push({ name, state: "edited", why: "it is no longer shared" });
+  }
+  return plans.sort((a, b) => a.name < b.name ? -1 : 1);
+}
+function inLegacy(folder, ours, name) {
+  if (!folder.legacy) return false;
+  const theirs = quietly(() => realpathSync(join2(folder.legacy, name)));
+  return theirs !== null && theirs !== ours && existsSync(join2(theirs, SKILL_MD));
+}
+var LostLock = class extends Error {
+};
+async function takeLock(real, until) {
+  const work = join2(real, WORK);
+  const path = join2(work, "lock");
+  const id = randomBytes(8).toString("hex");
+  for (; ; ) {
+    mkdirSync2(real, { recursive: true, mode: 493 });
+    if (!linkOrFile(work)) quietly(() => mkdirSync2(work, { mode: 493 }));
+    const at = linkOrFile(work);
+    if (!at) mkdirSync2(work, { mode: 493 });
+    else if (!at.isDirectory()) throw new Problem(`${work} is not a folder, so there is nowhere safe to work`);
+    try {
+      writeFileSync2(path, id, { flag: "wx" });
+      const check = () => {
+        if (quietly(() => readFileSync2(path, "utf8")) !== id) throw new LostLock();
+        utimesSync(path, /* @__PURE__ */ new Date(), /* @__PURE__ */ new Date());
+      };
+      const release = () => {
+        if (quietly(() => readFileSync2(path, "utf8")) === id) quietly(() => rmSync(path));
+        quietly(() => rmdirSync(work));
+      };
+      return { check, release };
+    } catch (error2) {
+      const code = error2.code;
+      if (code !== "EEXIST" && code !== "ENOENT") throw error2;
+    }
+    const held = linkOrFile(path);
+    if (held && Date.now() - held.mtimeMs > STALE_LOCK_MS) {
+      const aside = `${path}-${id}`;
+      quietly(() => renameSync(path, aside));
+      quietly(() => rmSync(aside));
+      continue;
+    }
+    if (Date.now() >= until) return null;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+function recover(real) {
+  const work = join2(real, WORK);
+  for (const run of readdirSync(work)) {
+    const at = join2(work, run);
+    if (run.startsWith("new-") || run.startsWith("lock-")) rmSync(at, { recursive: true, force: true });
+    if (!run.startsWith("old-") || !linkOrFile(at)?.isDirectory()) continue;
+    for (const name of readdirSync(at)) {
+      const kept = join2(at, name);
+      if (!nameProblem(name) && !linkOrFile(join2(real, name))) renameSync(kept, join2(real, name));
+      else if (look(kept, null).kind === "clean") rmSync(kept, { recursive: true, force: true });
+    }
+    quietly(() => rmdirSync(at));
+  }
+}
+function writePlain(path, content, mode) {
+  const file = openSync(path, "wx", mode);
+  try {
+    writeFileSync2(file, content, "utf8");
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
+  chmodSync(path, mode);
+}
+var markerFor = (from, skill, executable) => `${JSON.stringify(
+  {
+    about: "A shared skill, kept current by Wildware Feed. If you change it, it is left alone until you push it.",
+    ...from,
+    version: skill.version,
+    digest: skill.digest,
+    executable
+  },
+  null,
+  2
+)}
+`;
+function writeSkill(folder, skill, from) {
+  const makeFolder = (path) => {
+    mkdirSync2(path, { recursive: true });
+    for (let at = path; at.length >= folder.length; at = dirname(at)) chmodSync(at, 493);
+  };
+  makeFolder(folder);
+  let honest = true;
+  for (const file of skill.files) {
+    const path = join2(folder, ...file.path.split("/"));
+    makeFolder(dirname(path));
+    writePlain(path, file.content, file.executable ? 493 : 420);
+    honest &&= (statSync(path).mode & 73) !== 0 === file.executable;
+  }
+  const flags = honest ? void 0 : skill.files.filter((f) => f.executable).map((f) => f.path);
+  writePlain(join2(folder, MARKER), markerFor(from, skill, flags), 420);
+}
+function carryOut(plan, real, run, from, skill) {
+  const target = join2(real, plan.name);
+  const work = join2(real, WORK);
+  if (plan.act === "mark") {
+    const fresh2 = join2(work, `new-${run}`);
+    mkdirSync2(fresh2, { recursive: true });
+    writePlain(join2(fresh2, plan.name), markerFor(from, skill, readMarker(target)?.executable), 420);
+    renameSync(join2(fresh2, plan.name), join2(target, MARKER));
+    return plan.state;
+  }
+  const fresh = join2(work, `new-${run}`, plan.name);
+  const aside = join2(work, `old-${run}`, plan.name);
+  if (plan.act === "write") writeSkill(fresh, skill, from);
+  if (linkOrFile(target)) {
+    mkdirSync2(dirname(aside), { recursive: true });
+    renameSync(target, aside);
+    if (look(aside, from).kind !== "clean") {
+      renameSync(aside, target);
+      return "edited";
+    }
+  }
+  if (plan.act === "write") {
+    try {
+      renameSync(fresh, target);
+    } catch (error2) {
+      if (linkOrFile(aside)) renameSync(aside, target);
+      throw error2;
+    }
+  }
+  rmSync(aside, { recursive: true, force: true });
+  return plan.state;
+}
+function whyFailed(error2) {
+  if (error2 instanceof Problem) return error2.message;
+  const code = error2?.code;
+  if (code === "EACCES" || code === "EPERM" || code === "EROFS") return "that folder can't be written to";
+  if (code === "ENOSPC" || code === "EDQUOT") return "the disk is full";
+  return `it could not be written${code ? ` (${code})` : ""}`;
+}
+async function syncSkills(options) {
+  try {
+    return await sync({ ...options, deadline: options.deadline ?? Date.now() + SYNC_MS });
+  } catch (error2) {
+    return { ok: false, changed: false, again: false, items: [], problem: error2 instanceof Problem ? error2.message : whyFailed(error2) };
+  }
+}
+async function sync(options) {
+  const report = { ok: true, changed: false, again: false, items: [] };
+  const folders = skillFolders(options.env);
+  if (!folders.length) return { ...report, nowhere: true };
+  const markers = (real) => new Map((quietly(() => readdirSync(real)) ?? []).map((name) => [name, markerText(join2(real, name))]));
+  const before = new Map(folders.map((f) => [f.dir, f.real ? markers(f.real) : /* @__PURE__ */ new Map()]));
+  const library = await readLibrary(options);
+  const from = { dashboard: place2(options.baseUrl), team: library.team };
+  const wanted = /* @__PURE__ */ new Map();
+  const refused = /* @__PURE__ */ new Map();
+  for (const skill of library.skills) {
+    if (wanted.has(skill.name)) continue;
+    wanted.set(skill.name, skill);
+    const problem = nameProblem(skill.name) ?? (wanted.size > MAX_SKILLS ? `there are more than ${MAX_SKILLS} skills` : null);
+    if (problem) refused.set(skill.name, problem);
+  }
+  const planFor = (folder) => {
+    if (!folder.real) {
+      return [...wanted.values()].map(({ name, version: version2 }) => ({ name, version: version2, state: "failed", why: `${folder.dir} is a link to nothing` }));
+    }
+    const was = before.get(folder.dir);
+    return planFolder(folder, folder.real, from, wanted, refused).map((plan) => {
+      const moved = plan.act && markerText(join2(folder.real, plan.name)) !== (was.get(plan.name) ?? null);
+      return moved ? { ...plan, state: "busy", act: void 0 } : plan;
+    });
+  };
+  const plans = new Map(folders.map((f) => [f, planFor(f)]));
+  const needed = [...new Set([...plans.values()].flat().flatMap((p) => p.act === "write" ? [p.name] : []))];
+  const fetched = /* @__PURE__ */ new Map();
+  await Promise.all(
+    Array.from({ length: AT_ONCE }, async () => {
+      for (let name = needed.shift(); name !== void 0; name = needed.shift()) fetched.set(name, await readSkill(options, name));
+    })
+  );
+  const settle2 = (plan) => {
+    if (plan.act !== "write") return plan;
+    const skill = fetched.get(plan.name);
+    if (!skill) return { ...plan, state: "busy", act: void 0 };
+    if ("state" in skill) return { ...plan, ...skill, act: void 0 };
+    return { ...plan, version: skill.version };
+  };
+  for (const [folder, first] of plans) {
+    let settled = first.map(settle2);
+    const leftovers = folder.real !== null && linkOrFile(join2(folder.real, WORK)) !== null;
+    if (!options.dryRun && folder.real && (leftovers || settled.some((p) => p.act))) {
+      settled = await apply(folder.real, settled);
+    }
+    for (const { act: _, ...item } of settled) {
+      report.items.push({ tool: folder.tool, ...item });
+      report.changed ||= !options.dryRun && (item.state === "new" || item.state === "updated" || item.state === "removed");
+      report.again ||= item.state === "busy";
+    }
+    async function apply(real, pending) {
+      const give = (state, why) => pending.map((p) => p.act ? { ...p, act: void 0, state, why } : p);
+      let lock;
+      try {
+        lock = await takeLock(real, Math.min(options.deadline, Date.now() + (options.lockWaitMs ?? 5e3)));
+      } catch (error2) {
+        return give("failed", whyFailed(error2));
+      }
+      if (!lock) return give("busy");
+      const run = randomBytes(6).toString("hex");
+      try {
+        recover(real);
+        const now = planFor(folder).map(settle2);
+        let lost = false;
+        return now.map((plan) => {
+          if (!plan.act) return plan;
+          if (lost) return { ...plan, state: "busy" };
+          try {
+            lock.check();
+            const got = fetched.get(plan.name);
+            const skill = plan.act === "write" ? got : wanted.get(plan.name) ?? { name: plan.name, version: 0, digest: "" };
+            const state = carryOut(plan, real, run, from, skill);
+            report.changed ||= plan.act === "remove" && state === "own";
+            return { ...plan, state };
+          } catch (error2) {
+            lost = error2 instanceof LostLock;
+            return lost ? { ...plan, state: "busy" } : { ...plan, state: "failed", why: whyFailed(error2) };
+          }
+        });
+      } catch (error2) {
+        return give("failed", whyFailed(error2));
+      } finally {
+        for (const mine of [`new-${run}`, `old-${run}`]) {
+          const at = join2(real, WORK, mine);
+          quietly(() => mine.startsWith("new") ? rmSync(at, { recursive: true, force: true }) : rmdirSync(at));
+        }
+        lock.release();
+      }
+    }
+  }
+  report.moved = folders.some((folder) => {
+    const was = before.get(folder.dir);
+    const now = folder.real ? markers(folder.real) : was;
+    return now.size !== was.size || [...now].some(([name, marker]) => was.get(name) !== marker);
+  });
+  if (Date.now() >= options.deadline && report.items.some((i) => i.state === "failed" || i.state === "busy")) {
+    return { ...report, ok: false, again: true, problem: "it ran out of time" };
+  }
+  return report;
+}
+function keepSkillsSynced(options) {
+  const { settleMs = 2e3, everyMs = 10 * 6e4, log = () => {
+  }, off = () => skillsOff(options.env), ...rest } = options;
+  const stopped = new AbortController();
+  const cache = {};
+  let timer;
+  let running = false;
+  let wantedAgain = false;
+  let said;
+  const soon = () => settleMs + Math.random() * settleMs;
+  const after = (ms) => {
+    clearTimeout(timer);
+    if (stopped.signal.aborted) return;
+    timer = setTimeout(go, ms);
+    timer.unref();
+  };
+  const go = async () => {
+    running = true;
+    wantedAgain = false;
+    if (!off()) {
+      const report = await syncSkills({ ...rest, cache, signal: stopped.signal });
+      if (report.problem && report.problem !== said && !stopped.signal.aborted) log(`shared skills not synced: ${report.problem}`);
+      said = report.problem;
+      wantedAgain ||= report.again;
+    }
+    running = false;
+    after(wantedAgain ? soon() : everyMs);
+  };
+  void go();
+  return {
+    changed: () => {
+      if (running) wantedAgain = true;
+      else after(soon());
+    },
+    stop: () => {
+      stopped.abort();
+      clearTimeout(timer);
+    }
+  };
+}
+
 // src/channel.ts
 function createChannelServer() {
   return new Server(
@@ -17614,7 +18215,7 @@ function createChannelServer() {
     { capabilities: CAPABILITIES, instructions: INSTRUCTIONS }
   );
 }
-async function main(env2 = process.env, token = () => env2.AGENT_DASHBOARD_TOKEN?.trim() || null, waitMs = 5e3) {
+async function main(env2 = process.env, token = () => env2.AGENT_DASHBOARD_TOKEN?.trim() || null, waitMs = 5e3, hosted) {
   const baseUrl = env2.AGENT_DASHBOARD_URL?.trim();
   if (!baseUrl) {
     process.stderr.write("agent-dashboard channel: set AGENT_DASHBOARD_URL (the plugin's dashboard_url)\n");
@@ -17630,17 +18231,21 @@ async function main(env2 = process.env, token = () => env2.AGENT_DASHBOARD_TOKEN
       stampClaim(env2);
       const claim2 = setInterval(() => stampClaim(env2), CLAIM_EVERY_MS);
       claim2.unref?.();
+      const log = (message) => void process.stderr.write(`agent-dashboard channel: ${message}
+`);
+      const skills = hosted && keepSkillsSynced({ baseUrl, token: opened, log, ...hosted });
       try {
         await runBridge({
           baseUrl,
           token: opened,
           signal: live.signal,
-          log: (message) => process.stderr.write(`agent-dashboard channel: ${message}
-`),
+          log,
+          onSkillUpdated: skills?.changed,
           notify: (content, meta2) => live.still() ? mcp.notification({ method: "notifications/claude/channel", params: { content, meta: meta2 } }) : Promise.resolve()
         });
       } finally {
         clearInterval(claim2);
+        skills?.stop();
       }
       if (live.signal.aborted) {
         process.stderr.write("agent-dashboard channel: this project's token changed; reconnecting when it has one\n");
@@ -17650,23 +18255,23 @@ async function main(env2 = process.env, token = () => env2.AGENT_DASHBOARD_TOKEN
 }
 
 // src/cli.ts
-import { readFileSync as readFileSync3, rmSync as rmSync2, statSync } from "node:fs";
+import { existsSync as existsSync2, readFileSync as readFileSync4, rmSync as rmSync3, statSync as statSync2 } from "node:fs";
 
 // src/store.ts
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync as mkdirSync2, readFileSync as readFileSync2, realpathSync, renameSync, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname, join as join2, resolve } from "node:path";
+import { chmodSync as chmodSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync3, realpathSync as realpathSync2, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { dirname as dirname2, join as join3, resolve as resolve2 } from "node:path";
 function projectRoot(dir, git = gitCommonDir) {
   let real;
   try {
-    real = realpathSync(dir);
+    real = realpathSync2(dir);
   } catch {
-    real = resolve(dir);
+    real = resolve2(dir);
   }
   const common = git(real);
-  if (common && common.endsWith("/.git")) return dirname(common);
-  if (common && common.endsWith("\\.git")) return dirname(common);
+  if (common && common.endsWith("/.git")) return dirname2(common);
+  if (common && common.endsWith("\\.git")) return dirname2(common);
   return real;
 }
 function gitCommonDir(dir) {
@@ -17682,7 +18287,7 @@ function gitCommonDir(dir) {
   }
 }
 function projectKey(root) {
-  return createHash("sha256").update(root).digest("hex").slice(0, 16);
+  return createHash2("sha256").update(root).digest("hex").slice(0, 16);
 }
 var Store = class _Store {
   constructor(data2, root) {
@@ -17698,13 +18303,13 @@ var Store = class _Store {
     return projectKey(this.root);
   }
   path(kind) {
-    return join2(this.data, kind, `${this.key}.json`);
+    return join3(this.data, kind, `${this.key}.json`);
   }
   get optionPath() {
-    return join2(this.data, "option-token.json");
+    return join3(this.data, "option-token.json");
   }
   get connectionPath() {
-    return join2(this.data, "connection.json");
+    return join3(this.data, "connection.json");
   }
   paired() {
     return readJson(this.path("agents"), (v) => typeof v.token === "string" && typeof v.url === "string");
@@ -17714,7 +18319,7 @@ var Store = class _Store {
   }
   forget() {
     const had = this.paired() !== null;
-    rmSync(this.path("agents"), { force: true });
+    rmSync2(this.path("agents"), { force: true });
     return had;
   }
   pending() {
@@ -17724,7 +18329,7 @@ var Store = class _Store {
     writeSecret(this.path("pending"), pending);
   }
   clearPending() {
-    rmSync(this.path("pending"), { force: true });
+    rmSync2(this.path("pending"), { force: true });
   }
   /** The plugin option's token, as the hook last copied it, with the dashboard it was set for. */
   optionToken() {
@@ -17742,7 +18347,7 @@ var Store = class _Store {
   saveOptionToken(token, url) {
     const trimmed = token?.trim();
     if (!trimmed) {
-      rmSync(this.optionPath, { force: true });
+      rmSync2(this.optionPath, { force: true });
       return;
     }
     const before = this.optionToken();
@@ -17798,7 +18403,7 @@ function sameOrigin(a, b) {
 }
 function readJson(path, valid) {
   try {
-    const parsed = JSON.parse(readFileSync2(path, "utf8"));
+    const parsed = JSON.parse(readFileSync3(path, "utf8"));
     if (typeof parsed !== "object" || parsed === null) return null;
     return valid(parsed) ? parsed : null;
   } catch {
@@ -17806,15 +18411,15 @@ function readJson(path, valid) {
   }
 }
 function writeSecret(path, value) {
-  mkdirSync2(dirname(path), { recursive: true, mode: 448 });
+  mkdirSync3(dirname2(path), { recursive: true, mode: 448 });
   const temp = `${path}.${process.pid}.tmp`;
   try {
-    writeFileSync2(temp, `${JSON.stringify(value, null, "	")}
+    writeFileSync3(temp, `${JSON.stringify(value, null, "	")}
 `, { mode: 384 });
-    chmodSync(temp, 384);
-    renameSync(temp, path);
+    chmodSync2(temp, 384);
+    renameSync2(temp, path);
   } catch (e) {
-    rmSync(temp, { force: true });
+    rmSync2(temp, { force: true });
     throw e;
   }
 }
@@ -17833,15 +18438,17 @@ var TAIL_BYTES = 4 * 1024 * 1024;
 // src/cli.ts
 function readSettings(store2) {
   try {
-    const parsed = JSON.parse(readFileSync3(store2.connectionPath, "utf8"));
+    const parsed = JSON.parse(readFileSync4(store2.connectionPath, "utf8"));
     return {
       url: typeof parsed.url === "string" ? parsed.url : null,
-      monitor: parsed.monitor === "off" ? "off" : "auto"
+      monitor: parsed.monitor === "off" ? "off" : "auto",
+      ...parsed.skills === "off" && { skills: "off" }
     };
   } catch {
     return null;
   }
 }
+var skillsAreOff = (store2, env2) => skillsOff(env2) || readSettings(store2)?.skills === "off";
 function claimEnv(store2, env2) {
   return { ...env2, CLAUDE_PLUGIN_DATA: store2.data, WILDWARE_FEED_PROJECT_KEY: store2.key };
 }
@@ -17859,4 +18466,4 @@ var env = claimEnv(store, {
   ...process.env,
   AGENT_DASHBOARD_URL: process.env.AGENT_DASHBOARD_URL?.trim() || settings?.url || ""
 });
-await main(env, () => store.resolve(env, env.AGENT_DASHBOARD_URL)?.token ?? null);
+await main(env, () => store.resolve(env, env.AGENT_DASHBOARD_URL)?.token ?? null, void 0, { env, off: () => skillsAreOff(store, env) });

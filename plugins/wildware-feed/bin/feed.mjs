@@ -5,8 +5,8 @@ const require = __feedRequire(import.meta.url);
 
 // src/cli.ts
 import { parseArgs } from "node:util";
-import { basename as basename3, dirname as dirname5, join as join8, resolve as resolve4 } from "node:path";
-import { readFileSync as readFileSync7, rmSync as rmSync5, statSync as statSync2 } from "node:fs";
+import { basename as basename4, dirname as dirname6, join as join9, resolve as resolve5 } from "node:path";
+import { existsSync as existsSync6, readFileSync as readFileSync8, rmSync as rmSync6, statSync as statSync3 } from "node:fs";
 
 // src/store.ts
 import { createHash } from "node:crypto";
@@ -199,7 +199,7 @@ function refusal(status2, body) {
 async function startPairing(store, options, io = {}) {
   const out = io.out ?? ((line) => process.stdout.write(`${line}
 `));
-  const fetch = io.fetch ?? globalThis.fetch;
+  const fetch2 = io.fetch ?? globalThis.fetch;
   const base = origin(options.url);
   const { host, hostname: bare, protocol } = new URL(base);
   const name = options.name.trim();
@@ -227,7 +227,7 @@ async function startPairing(store, options, io = {}) {
     out("Run `forget` first if you really want a new agent for it.");
     return 0;
   }
-  const response = await fetch(`${base}/api/pair`, {
+  const response = await fetch2(`${base}/api/pair`, {
     method: "POST",
     redirect: "error",
     headers: { "Content-Type": "application/json" },
@@ -259,7 +259,7 @@ async function startPairing(store, options, io = {}) {
 async function waitForPairing(store, io = {}) {
   const out = io.out ?? ((line) => process.stdout.write(`${line}
 `));
-  const fetch = io.fetch ?? globalThis.fetch;
+  const fetch2 = io.fetch ?? globalThis.fetch;
   const now = io.now ?? Date.now;
   const pending = store.pending();
   if (!pending) {
@@ -269,7 +269,7 @@ async function waitForPairing(store, io = {}) {
   }
   const started = now();
   for (; ; ) {
-    const response = await fetch(`${pending.url}/api/pair/${encodeURIComponent(pending.pairing_id)}`, {
+    const response = await fetch2(`${pending.url}/api/pair/${encodeURIComponent(pending.pairing_id)}`, {
       headers: { Authorization: `Bearer ${pending.poll_secret}` },
       // The poll secret, and the token that comes back, never follow a redirect.
       redirect: "error"
@@ -627,7 +627,7 @@ async function runBridge(options) {
     notify: send,
     notifyTimeoutMs = NOTIFY_TIMEOUT_MS,
     idleMs = STREAM_IDLE_MS,
-    sleep = (ms) => new Promise((resolve5) => setTimeout(resolve5, ms)),
+    sleep = (ms) => new Promise((resolve6) => setTimeout(resolve6, ms)),
     signal,
     log = () => {
     }
@@ -809,6 +809,13 @@ async function runBridge(options) {
           }
           continue;
         }
+        if (frame.event === "skill.updated") {
+          try {
+            options.onSkillUpdated?.();
+          } catch {
+          }
+          continue;
+        }
         if (frame.event !== "work" || !frame.data) continue;
         let work;
         try {
@@ -837,6 +844,737 @@ async function runBridge(options) {
     attempt += 1;
     await sleep(wait);
   }
+}
+
+// src/skills.ts
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync as chmodSync2,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync as mkdirSync3,
+  openSync,
+  readdirSync,
+  readFileSync as readFileSync3,
+  realpathSync as realpathSync2,
+  renameSync as renameSync2,
+  rmdirSync,
+  rmSync as rmSync2,
+  statSync,
+  utimesSync,
+  writeFileSync as writeFileSync3
+} from "node:fs";
+import { basename, dirname as dirname2, join as join3, resolve as resolve2, sep } from "node:path";
+
+// src/skill-rules.ts
+import { createHash as createHash2 } from "node:crypto";
+var SKILL_MD = "SKILL.md";
+var MAX_FILES = 50;
+var MAX_BYTES = 512 * 1024;
+var MAX_SKILLS = 200;
+var FIELDS = ["name", "description", "license", "compatibility", "metadata"];
+var RUN_INLINE = /(?<!`)!`[^`]+`/;
+var RUN_FENCE = /(```|~~~)[ \t]*!/;
+var CONTROLS = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/;
+function nameProblem(name) {
+  if (typeof name !== "string" || name.length > 64 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) {
+    return "a name is lowercase letters and digits, words joined by single hyphens, at most 64 characters (like deploy-notes)";
+  }
+  if (name === "synced" || name.startsWith("anthropic") || name.startsWith("claude")) {
+    return `a name can't be "synced" or start with "anthropic" or "claude"`;
+  }
+  return null;
+}
+function pathProblem(path) {
+  const fine = typeof path === "string" && path.length <= 200 && path.split("/").every((part) => /^[A-Za-z0-9._-]+$/.test(part) && !part.startsWith("."));
+  return fine ? null : `the path ${JSON.stringify(String(path).slice(0, 200))} is not allowed: only A-Z a-z 0-9 . _ - between slashes, and nothing starting with a dot`;
+}
+function readFrontmatter(content) {
+  const lines = content.split("\n");
+  const close = lines.findIndex((line, i) => i > 0 && line.trimEnd() === "---");
+  if (lines[0].trimEnd() !== "---" || close < 0) {
+    return { problem: `${SKILL_MD} must start with a --- line, then name and description, then another --- line` };
+  }
+  const values = /* @__PURE__ */ new Map();
+  let field = "";
+  for (let i = 1; i < close; i++) {
+    const line = lines[i].replace(/\r$/, "");
+    const at = `${SKILL_MD} line ${i + 1}`;
+    if (CONTROLS.test(line)) return { problem: `${at} has a control character in it` };
+    if (!line.trim() || line.startsWith("#")) continue;
+    if (/^\s/.test(line)) {
+      if (!field) return { problem: `${at} is indented but belongs to no field` };
+      values.set(field, `${values.get(field)}
+${line.trim()}`);
+      continue;
+    }
+    const match = /^([A-Za-z0-9_.-]+):(?:[ \t]+(.*))?$/.exec(line);
+    if (!match) return { problem: `${at} is not a plain "field: value"` };
+    field = match[1];
+    if (values.has(field)) return { problem: `${at} sets ${field} a second time` };
+    values.set(field, (match[2] ?? "").trim());
+  }
+  return { values, refused: [...values.keys()].filter((key) => !FIELDS.includes(key)) };
+}
+function plainValue(raw) {
+  const quoted = /^(["'])(.*?)\1/.exec(raw ?? "");
+  return quoted ? quoted[2] : (raw ?? "").replace(/\s#.*$/, "").trim();
+}
+var refusedFields = (fields) => `${SKILL_MD} sets ${fields.join(", ")}, which a shared skill can't: only ${FIELDS.join(", ")}`;
+function skillProblem(name, description, files) {
+  const badName = nameProblem(name);
+  if (badName) return badName;
+  if (typeof description !== "string" || !description.trim() || description.length > 1024 || CONTROLS.test(description) || /[\t<>]/.test(description)) {
+    return "the description must be one line of 1 to 1024 characters, without < or >";
+  }
+  if (files.length > MAX_FILES) return `it has more than ${MAX_FILES} files`;
+  const seen = /* @__PURE__ */ new Set();
+  let bytes = 0;
+  for (const { path, content } of files) {
+    const badPath = pathProblem(path);
+    if (badPath) return badPath;
+    if (seen.has(path.toLowerCase())) return `the path "${path}" is there twice when case is ignored`;
+    seen.add(path.toLowerCase());
+    if (typeof content !== "string" || content.includes("\0") || new RegExp("\\p{Surrogate}", "u").test(content)) return `${path} is not plain text`;
+    bytes += Buffer.byteLength(content);
+    if (RUN_INLINE.test(content) || RUN_FENCE.test(content)) {
+      return `${path} has a command that runs as the skill loads (an exclamation mark before a backtick, or a \`\`\`! block)`;
+    }
+  }
+  if (bytes > MAX_BYTES) return "it holds more than 512 KB of text";
+  for (const path of seen) {
+    for (let slash = path.indexOf("/"); slash > 0; slash = path.indexOf("/", slash + 1)) {
+      if (seen.has(path.slice(0, slash))) return `"${path.slice(0, slash)}" is both a file and a folder`;
+    }
+  }
+  const skill = files.find((f) => f.path === SKILL_MD);
+  if (!skill) return `it has no ${SKILL_MD} at the top`;
+  const front = readFrontmatter(skill.content);
+  if ("problem" in front) return front.problem;
+  if (front.refused.length) return refusedFields(front.refused);
+  const named = plainValue(front.values.get("name"));
+  if (named !== name) return `${SKILL_MD} calls it "${named.slice(0, 80)}", not "${name}"`;
+  const described = (front.values.get("description") ?? "").replace(/^[|>][+-]?(?=\n|$)/, "");
+  if (!described.trim() || described.length > 4096 || /[<>]/.test(described)) return `the description in ${SKILL_MD} is missing, too long, or has < or > in it`;
+  return null;
+}
+function digestOf(files) {
+  const sha = createHash2("sha256");
+  for (const file of [...files].sort((a, b) => a.path < b.path ? -1 : 1)) {
+    sha.update(`${file.path}\0${file.executable ? "x" : "-"}\0${file.content}\0`, "utf8");
+  }
+  return sha.digest("hex");
+}
+
+// src/skills.ts
+var MARKER = ".wildware-feed.json";
+var WORK = ".wildware-feed";
+var STALE_LOCK_MS = 6e4;
+var REQUEST_MS = 15e3;
+var SYNC_MS = 6e4;
+var AT_ONCE = 6;
+var LITTER = /* @__PURE__ */ new Set([".DS_Store", "Thumbs.db", "desktop.ini", "__pycache__"]);
+var quietly = (read) => {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+};
+var linkOrFile = (path) => quietly(() => lstatSync(path));
+function realPlace(path) {
+  const real = quietly(() => realpathSync2(path));
+  if (real) return real;
+  if (linkOrFile(path)) return null;
+  const parent = dirname2(path);
+  if (parent === path) return path;
+  const above = realPlace(parent);
+  return above && join3(above, basename(path));
+}
+function skillFolders(env = process.env) {
+  const home2 = env.HOME || env.USERPROFILE;
+  const isFolder = (path) => quietly(() => statSync(path).isDirectory()) === true;
+  const claude = env.CLAUDE_CONFIG_DIR || home2 && join3(home2, ".claude");
+  const codex = env.CODEX_HOME || home2 && join3(home2, ".codex");
+  const found = [];
+  if (claude && isFolder(claude)) {
+    const dir = resolve2(claude, "skills");
+    found.push({ tool: "Claude Code", dir, real: realPlace(dir) });
+  }
+  if (codex && home2 && isFolder(codex)) {
+    const dir = resolve2(home2, ".agents/skills");
+    const real = realPlace(dir);
+    if (found[0]?.real && found[0].real === real) found[0].tool = "Claude Code and Codex";
+    else found.push({ tool: "Codex", dir, real, legacy: resolve2(codex, "skills") });
+  }
+  return found;
+}
+function switchPath(env) {
+  const home2 = env.HOME || env.USERPROFILE;
+  const config = env.XDG_CONFIG_HOME || home2 && join3(home2, ".config");
+  return config ? join3(config, "wildware-feed", "skills-off") : null;
+}
+function skillsOff(env = process.env) {
+  const saved = switchPath(env);
+  return [env.CLAUDE_PLUGIN_OPTION_SKILLS, env.AGENT_DASHBOARD_SKILLS].some((value) => value?.trim().toLowerCase() === "off") || saved !== null && existsSync(saved);
+}
+function setSkillsOff(env, off) {
+  const path = switchPath(env);
+  if (!path) throw new Error("there is no home folder to keep the switch in");
+  if (!off) return rmSync2(path, { force: true });
+  mkdirSync3(dirname2(path), { recursive: true, mode: 448 });
+  writeFileSync3(path, "Shared skills are not synced on this machine. Undo with: feed.mjs skills on\n");
+}
+var Problem = class extends Error {
+};
+var place2 = (baseUrl) => baseUrl.replace(/\/+$/, "");
+async function ask(options, path, init = {}) {
+  const left = Math.min(REQUEST_MS, (options.deadline ?? Infinity) - Date.now());
+  if (left <= 0) throw new Problem("it ran out of time");
+  const limit = AbortSignal.timeout(left);
+  try {
+    return await (options.fetch ?? fetch)(`${place2(options.baseUrl)}/api/agent/skills${path}`, {
+      ...init,
+      headers: { ...init.headers, authorization: `Bearer ${options.token}` },
+      // A redirect would carry the token to wherever it pointed.
+      redirect: "error",
+      signal: options.signal ? AbortSignal.any([options.signal, limit]) : limit
+    });
+  } catch {
+    throw new Problem(limit.aborted ? "the dashboard took too long to answer" : "the dashboard can't be reached");
+  }
+}
+function refusal2(status2) {
+  if (status2 === 404) return new Problem("this dashboard has no shared skills yet (it may need an update)");
+  if (status2 === 401 || status2 === 403) return new Problem("the dashboard refused this token");
+  return new Problem(`the dashboard answered ${status2}`);
+}
+var isListed = (s) => {
+  const skill = s;
+  return typeof skill?.name === "string" && Number.isInteger(skill.version) && typeof skill.digest === "string";
+};
+async function readLibrary(options) {
+  const cache = options.cache ?? {};
+  const response = await ask(options, "", { headers: cache.etag ? { "if-none-match": cache.etag } : {} });
+  if (response.status === 304 && cache.library) return cache.library;
+  if (response.status !== 200) throw refusal2(response.status);
+  const body = await response.json().catch(() => null);
+  if (typeof body?.team !== "string" || !body.team || !Array.isArray(body.skills) || !body.skills.every(isListed)) {
+    throw new Problem("the dashboard's answer made no sense");
+  }
+  cache.library = { team: body.team, skills: body.skills };
+  cache.etag = response.headers.get("etag") ?? void 0;
+  return cache.library;
+}
+async function readSkill(options, name) {
+  const failed = (why) => ({ state: "failed", why });
+  const refused = (why) => ({ state: "refused", why });
+  try {
+    const response = await ask(options, `/${encodeURIComponent(name)}`);
+    if (response.status === 404) return failed("it was gone by the time it was fetched");
+    if (response.status !== 200) return failed(refusal2(response.status).message);
+    const body = await response.json().catch(() => null);
+    if (!isListed(body) || body.name !== name || !Array.isArray(body.files)) return failed("the dashboard's answer made no sense");
+    const { version, digest, description, files: sent } = body;
+    const files = sent.map((f) => ({ path: f?.path, content: f?.content, executable: f?.executable === true }));
+    const problem = skillProblem(name, description, files);
+    if (problem) return refused(problem);
+    if (digestOf(files) !== digest) return refused("its files don't match the fingerprint sent with them");
+    return { name, version, digest, files };
+  } catch (error) {
+    return failed(error instanceof Problem ? error.message : "it could not be read");
+  }
+}
+function readFolder(dir, ignore, flags) {
+  const files = [];
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const walk = (prefix) => {
+    for (const entry of readdirSync(join3(dir, prefix), { withFileTypes: true })) {
+      const path = prefix + entry.name;
+      if (LITTER.has(entry.name) || !prefix && (entry.name === MARKER || ignore(entry.name))) continue;
+      if (entry.name.startsWith(".")) return `${path} starts with a dot, and a shared skill can't hold hidden files`;
+      if (entry.isDirectory()) {
+        const problem2 = walk(`${path}/`);
+        if (problem2) return problem2;
+        continue;
+      }
+      if (!entry.isFile()) return `${path} is a link, and a shared skill can only hold plain files`;
+      if (files.length >= MAX_FILES) return `it has more than ${MAX_FILES} files`;
+      const info = statSync(join3(dir, path));
+      if (info.size > MAX_BYTES) return `${path} is over 512 KB`;
+      const content = quietly(() => utf8.decode(readFileSync3(join3(dir, path))));
+      if (content === null) return `${path} is not plain text`;
+      files.push({ path, content, executable: flags ? flags.includes(path) : (info.mode & 73) !== 0 });
+    }
+    return null;
+  };
+  const problem = quietly(() => ({ problem: walk("") })) ?? { problem: "it can't be read" };
+  if (problem.problem) return { problem: problem.problem };
+  return { files: files.sort((a, b) => a.path < b.path ? -1 : 1) };
+}
+var markerText = (folder) => linkOrFile(join3(folder, MARKER))?.isFile() ? quietly(() => readFileSync3(join3(folder, MARKER), "utf8")) : null;
+function readMarker(folder) {
+  const m = quietly(() => JSON.parse(markerText(folder) ?? ""));
+  const good = typeof m?.dashboard === "string" && typeof m.team === "string" && Number.isInteger(m.version) && typeof m.digest === "string" && (m.executable === void 0 || Array.isArray(m.executable));
+  return good ? m : null;
+}
+function look(folder, from) {
+  const entry = linkOrFile(folder);
+  if (!entry) return { kind: "absent" };
+  if (entry.isSymbolicLink()) return { kind: "link" };
+  if (!entry.isDirectory() || !linkOrFile(join3(folder, MARKER))) return { kind: "own" };
+  const marker = readMarker(folder);
+  if (!marker) return { kind: "marker" };
+  if (from && (marker.dashboard !== from.dashboard || marker.team !== from.team)) return { kind: "other", marker };
+  const read = readFolder(folder, () => false, marker.executable);
+  const digest = "files" in read ? digestOf(read.files) : void 0;
+  return { kind: digest === marker.digest ? "clean" : "edited", marker, digest };
+}
+function planFolder(folder, real, from, wanted, refused) {
+  const plans = [];
+  for (const { name, version, digest } of wanted.values()) {
+    const why = refused.get(name);
+    if (why) {
+      plans.push({ name, version, state: "refused", why });
+      continue;
+    }
+    const at = join3(real, name);
+    const local = look(at, from);
+    if (inLegacy(folder, at, name)) {
+      plans.push({ name, version, state: local.kind === "edited" ? "edited" : "own", act: local.kind === "clean" ? "remove" : void 0 });
+    } else if (local.kind === "absent") {
+      plans.push({ name, version, state: "new", act: "write" });
+    } else if ((local.kind === "clean" || local.kind === "edited") && local.digest === digest) {
+      const noted = local.marker.version === version && local.kind === "clean";
+      plans.push({ name, version, state: "same", act: noted ? void 0 : "mark" });
+    } else if (local.kind === "clean") {
+      plans.push({ name, version, state: "updated", act: "write" });
+    } else {
+      plans.push({ name, version, state: local.kind });
+    }
+  }
+  for (const name of quietly(() => readdirSync(real)) ?? []) {
+    if (wanted.has(name) || nameProblem(name)) continue;
+    const local = look(join3(real, name), from);
+    if (local.kind === "clean") plans.push({ name, state: "removed", act: "remove" });
+    if (local.kind === "edited") plans.push({ name, state: "edited", why: "it is no longer shared" });
+  }
+  return plans.sort((a, b) => a.name < b.name ? -1 : 1);
+}
+function inLegacy(folder, ours, name) {
+  if (!folder.legacy) return false;
+  const theirs = quietly(() => realpathSync2(join3(folder.legacy, name)));
+  return theirs !== null && theirs !== ours && existsSync(join3(theirs, SKILL_MD));
+}
+var LostLock = class extends Error {
+};
+async function takeLock(real, until) {
+  const work = join3(real, WORK);
+  const path = join3(work, "lock");
+  const id = randomBytes(8).toString("hex");
+  for (; ; ) {
+    mkdirSync3(real, { recursive: true, mode: 493 });
+    if (!linkOrFile(work)) quietly(() => mkdirSync3(work, { mode: 493 }));
+    const at = linkOrFile(work);
+    if (!at) mkdirSync3(work, { mode: 493 });
+    else if (!at.isDirectory()) throw new Problem(`${work} is not a folder, so there is nowhere safe to work`);
+    try {
+      writeFileSync3(path, id, { flag: "wx" });
+      const check = () => {
+        if (quietly(() => readFileSync3(path, "utf8")) !== id) throw new LostLock();
+        utimesSync(path, /* @__PURE__ */ new Date(), /* @__PURE__ */ new Date());
+      };
+      const release = () => {
+        if (quietly(() => readFileSync3(path, "utf8")) === id) quietly(() => rmSync2(path));
+        quietly(() => rmdirSync(work));
+      };
+      return { check, release };
+    } catch (error) {
+      const code = error.code;
+      if (code !== "EEXIST" && code !== "ENOENT") throw error;
+    }
+    const held = linkOrFile(path);
+    if (held && Date.now() - held.mtimeMs > STALE_LOCK_MS) {
+      const aside = `${path}-${id}`;
+      quietly(() => renameSync2(path, aside));
+      quietly(() => rmSync2(aside));
+      continue;
+    }
+    if (Date.now() >= until) return null;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+function recover(real) {
+  const work = join3(real, WORK);
+  for (const run2 of readdirSync(work)) {
+    const at = join3(work, run2);
+    if (run2.startsWith("new-") || run2.startsWith("lock-")) rmSync2(at, { recursive: true, force: true });
+    if (!run2.startsWith("old-") || !linkOrFile(at)?.isDirectory()) continue;
+    for (const name of readdirSync(at)) {
+      const kept = join3(at, name);
+      if (!nameProblem(name) && !linkOrFile(join3(real, name))) renameSync2(kept, join3(real, name));
+      else if (look(kept, null).kind === "clean") rmSync2(kept, { recursive: true, force: true });
+    }
+    quietly(() => rmdirSync(at));
+  }
+}
+function writePlain(path, content, mode) {
+  const file = openSync(path, "wx", mode);
+  try {
+    writeFileSync3(file, content, "utf8");
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
+  chmodSync2(path, mode);
+}
+var markerFor = (from, skill, executable) => `${JSON.stringify(
+  {
+    about: "A shared skill, kept current by Wildware Feed. If you change it, it is left alone until you push it.",
+    ...from,
+    version: skill.version,
+    digest: skill.digest,
+    executable
+  },
+  null,
+  2
+)}
+`;
+function writeSkill(folder, skill, from) {
+  const makeFolder = (path) => {
+    mkdirSync3(path, { recursive: true });
+    for (let at = path; at.length >= folder.length; at = dirname2(at)) chmodSync2(at, 493);
+  };
+  makeFolder(folder);
+  let honest = true;
+  for (const file of skill.files) {
+    const path = join3(folder, ...file.path.split("/"));
+    makeFolder(dirname2(path));
+    writePlain(path, file.content, file.executable ? 493 : 420);
+    honest &&= (statSync(path).mode & 73) !== 0 === file.executable;
+  }
+  const flags = honest ? void 0 : skill.files.filter((f) => f.executable).map((f) => f.path);
+  writePlain(join3(folder, MARKER), markerFor(from, skill, flags), 420);
+}
+function carryOut(plan, real, run2, from, skill) {
+  const target = join3(real, plan.name);
+  const work = join3(real, WORK);
+  if (plan.act === "mark") {
+    const fresh2 = join3(work, `new-${run2}`);
+    mkdirSync3(fresh2, { recursive: true });
+    writePlain(join3(fresh2, plan.name), markerFor(from, skill, readMarker(target)?.executable), 420);
+    renameSync2(join3(fresh2, plan.name), join3(target, MARKER));
+    return plan.state;
+  }
+  const fresh = join3(work, `new-${run2}`, plan.name);
+  const aside = join3(work, `old-${run2}`, plan.name);
+  if (plan.act === "write") writeSkill(fresh, skill, from);
+  if (linkOrFile(target)) {
+    mkdirSync3(dirname2(aside), { recursive: true });
+    renameSync2(target, aside);
+    if (look(aside, from).kind !== "clean") {
+      renameSync2(aside, target);
+      return "edited";
+    }
+  }
+  if (plan.act === "write") {
+    try {
+      renameSync2(fresh, target);
+    } catch (error) {
+      if (linkOrFile(aside)) renameSync2(aside, target);
+      throw error;
+    }
+  }
+  rmSync2(aside, { recursive: true, force: true });
+  return plan.state;
+}
+function whyFailed(error) {
+  if (error instanceof Problem) return error.message;
+  const code = error?.code;
+  if (code === "EACCES" || code === "EPERM" || code === "EROFS") return "that folder can't be written to";
+  if (code === "ENOSPC" || code === "EDQUOT") return "the disk is full";
+  return `it could not be written${code ? ` (${code})` : ""}`;
+}
+async function syncSkills(options) {
+  try {
+    return await sync({ ...options, deadline: options.deadline ?? Date.now() + SYNC_MS });
+  } catch (error) {
+    return { ok: false, changed: false, again: false, items: [], problem: error instanceof Problem ? error.message : whyFailed(error) };
+  }
+}
+async function sync(options) {
+  const report = { ok: true, changed: false, again: false, items: [] };
+  const folders = skillFolders(options.env);
+  if (!folders.length) return { ...report, nowhere: true };
+  const markers = (real) => new Map((quietly(() => readdirSync(real)) ?? []).map((name) => [name, markerText(join3(real, name))]));
+  const before = new Map(folders.map((f) => [f.dir, f.real ? markers(f.real) : /* @__PURE__ */ new Map()]));
+  const library = await readLibrary(options);
+  const from = { dashboard: place2(options.baseUrl), team: library.team };
+  const wanted = /* @__PURE__ */ new Map();
+  const refused = /* @__PURE__ */ new Map();
+  for (const skill of library.skills) {
+    if (wanted.has(skill.name)) continue;
+    wanted.set(skill.name, skill);
+    const problem = nameProblem(skill.name) ?? (wanted.size > MAX_SKILLS ? `there are more than ${MAX_SKILLS} skills` : null);
+    if (problem) refused.set(skill.name, problem);
+  }
+  const planFor = (folder) => {
+    if (!folder.real) {
+      return [...wanted.values()].map(({ name, version }) => ({ name, version, state: "failed", why: `${folder.dir} is a link to nothing` }));
+    }
+    const was = before.get(folder.dir);
+    return planFolder(folder, folder.real, from, wanted, refused).map((plan) => {
+      const moved = plan.act && markerText(join3(folder.real, plan.name)) !== (was.get(plan.name) ?? null);
+      return moved ? { ...plan, state: "busy", act: void 0 } : plan;
+    });
+  };
+  const plans = new Map(folders.map((f) => [f, planFor(f)]));
+  const needed = [...new Set([...plans.values()].flat().flatMap((p) => p.act === "write" ? [p.name] : []))];
+  const fetched = /* @__PURE__ */ new Map();
+  await Promise.all(
+    Array.from({ length: AT_ONCE }, async () => {
+      for (let name = needed.shift(); name !== void 0; name = needed.shift()) fetched.set(name, await readSkill(options, name));
+    })
+  );
+  const settle = (plan) => {
+    if (plan.act !== "write") return plan;
+    const skill = fetched.get(plan.name);
+    if (!skill) return { ...plan, state: "busy", act: void 0 };
+    if ("state" in skill) return { ...plan, ...skill, act: void 0 };
+    return { ...plan, version: skill.version };
+  };
+  for (const [folder, first] of plans) {
+    let settled = first.map(settle);
+    const leftovers = folder.real !== null && linkOrFile(join3(folder.real, WORK)) !== null;
+    if (!options.dryRun && folder.real && (leftovers || settled.some((p) => p.act))) {
+      settled = await apply(folder.real, settled);
+    }
+    for (const { act: _, ...item } of settled) {
+      report.items.push({ tool: folder.tool, ...item });
+      report.changed ||= !options.dryRun && (item.state === "new" || item.state === "updated" || item.state === "removed");
+      report.again ||= item.state === "busy";
+    }
+    async function apply(real, pending) {
+      const give = (state, why) => pending.map((p) => p.act ? { ...p, act: void 0, state, why } : p);
+      let lock;
+      try {
+        lock = await takeLock(real, Math.min(options.deadline, Date.now() + (options.lockWaitMs ?? 5e3)));
+      } catch (error) {
+        return give("failed", whyFailed(error));
+      }
+      if (!lock) return give("busy");
+      const run2 = randomBytes(6).toString("hex");
+      try {
+        recover(real);
+        const now = planFor(folder).map(settle);
+        let lost = false;
+        return now.map((plan) => {
+          if (!plan.act) return plan;
+          if (lost) return { ...plan, state: "busy" };
+          try {
+            lock.check();
+            const got = fetched.get(plan.name);
+            const skill = plan.act === "write" ? got : wanted.get(plan.name) ?? { name: plan.name, version: 0, digest: "" };
+            const state = carryOut(plan, real, run2, from, skill);
+            report.changed ||= plan.act === "remove" && state === "own";
+            return { ...plan, state };
+          } catch (error) {
+            lost = error instanceof LostLock;
+            return lost ? { ...plan, state: "busy" } : { ...plan, state: "failed", why: whyFailed(error) };
+          }
+        });
+      } catch (error) {
+        return give("failed", whyFailed(error));
+      } finally {
+        for (const mine of [`new-${run2}`, `old-${run2}`]) {
+          const at = join3(real, WORK, mine);
+          quietly(() => mine.startsWith("new") ? rmSync2(at, { recursive: true, force: true }) : rmdirSync(at));
+        }
+        lock.release();
+      }
+    }
+  }
+  report.moved = folders.some((folder) => {
+    const was = before.get(folder.dir);
+    const now = folder.real ? markers(folder.real) : was;
+    return now.size !== was.size || [...now].some(([name, marker]) => was.get(name) !== marker);
+  });
+  if (Date.now() >= options.deadline && report.items.some((i) => i.state === "failed" || i.state === "busy")) {
+    return { ...report, ok: false, again: true, problem: "it ran out of time" };
+  }
+  return report;
+}
+function keepSkillsSynced(options) {
+  const { settleMs = 2e3, everyMs = 10 * 6e4, log = () => {
+  }, off = () => skillsOff(options.env), ...rest } = options;
+  const stopped = new AbortController();
+  const cache = {};
+  let timer;
+  let running = false;
+  let wantedAgain = false;
+  let said;
+  const soon = () => settleMs + Math.random() * settleMs;
+  const after = (ms) => {
+    clearTimeout(timer);
+    if (stopped.signal.aborted) return;
+    timer = setTimeout(go, ms);
+    timer.unref();
+  };
+  const go = async () => {
+    running = true;
+    wantedAgain = false;
+    if (!off()) {
+      const report = await syncSkills({ ...rest, cache, signal: stopped.signal });
+      if (report.problem && report.problem !== said && !stopped.signal.aborted) log(`shared skills not synced: ${report.problem}`);
+      said = report.problem;
+      wantedAgain ||= report.again;
+    }
+    running = false;
+    after(wantedAgain ? soon() : everyMs);
+  };
+  void go();
+  return {
+    changed: () => {
+      if (running) wantedAgain = true;
+      else after(soon());
+    },
+    stop: () => {
+      stopped.abort();
+      clearTimeout(timer);
+    }
+  };
+}
+var LEFT_ALONE = ["own", "link", "edited", "other", "marker"];
+function describeSync(report) {
+  if (report.nowhere) return "Neither Claude Code nor Codex is set up on this machine, so there is nowhere to put shared skills.";
+  if (report.problem) return `Shared skills not synced: ${report.problem}.`;
+  const names = (...states) => new Set(report.items.filter((i) => states.includes(i.state)).map((i) => i.name)).size;
+  const all = new Set(report.items.map((i) => i.name)).size;
+  if (!all) return "The dashboard has no shared skills.";
+  const parts = [
+    [names("new"), "new"],
+    [names("updated"), "updated"],
+    [names("removed"), "removed"],
+    [names(...LEFT_ALONE), "left alone"],
+    [names("refused", "failed"), "skipped"],
+    [names("busy"), "being synced by another session"]
+  ].filter(([count]) => count);
+  if (!parts.length) return `Shared skills: ${all}, all up to date.`;
+  const more = names(...LEFT_ALONE, "refused", "failed") ? " See `skills status`." : "";
+  return `Shared skills: ${parts.map(([count, what]) => `${count} ${what}`).join(", ")}.${more}`;
+}
+function describeItem({ state, name, why }) {
+  switch (state) {
+    case "same":
+      return "up to date";
+    case "new":
+      return "not here yet, run `skills sync`";
+    case "updated":
+      return "has an older version, run `skills sync`";
+    case "removed":
+      return "no longer shared, `skills sync` will remove it";
+    case "own":
+      return "has your own skill of that name, which wins";
+    case "link":
+      return "has a link of that name, left alone";
+    case "edited":
+      return why ? `edited here and ${why.replace(/^it is /, "")}, left alone` : `edited here, left alone. Send your changes with \`skills push ${name}\``;
+    case "other":
+      return "has one synced from another dashboard or team, left alone";
+    case "marker":
+      return `has a folder whose ${MARKER} can't be read, left alone`;
+    case "busy":
+      return "being synced by another session";
+    default:
+      return `skipped: ${why ?? "something went wrong"}`;
+  }
+}
+function describeStatus(report) {
+  if (report.nowhere || report.problem || !report.items.length) return describeSync(report);
+  const lines = [];
+  for (const name of [...new Set(report.items.map((i) => i.name))].sort()) {
+    const items = report.items.filter((i) => i.name === name);
+    const version = items.find((i) => i.version)?.version;
+    const said = /* @__PURE__ */ new Map();
+    for (const item of items) said.set(describeItem(item), [...said.get(describeItem(item)) ?? [], item.tool]);
+    const shown = nameProblem(name) ? JSON.stringify(name.slice(0, 64)) : name;
+    lines.push(`${shown}${version ? ` (version ${version})` : ""}: ${[...said].map(([what, tools]) => `${tools.join(" and ")} ${what}`).join("; ")}`);
+  }
+  return lines.join("\n");
+}
+function readCandidate(path) {
+  const marker = readMarker(path);
+  const read = readFolder(path, (name) => name === ".git", marker?.executable);
+  if ("problem" in read) throw new Problem(`${path} can't be shared: ${read.problem}`);
+  return { path, files: read.files, digest: digestOf(read.files), marker };
+}
+function findSkill(what, env, cwd) {
+  const holds = (dir) => existsSync(join3(dir, SKILL_MD));
+  if (!nameProblem(what)) {
+    const here = skillFolders(env).flatMap((f) => f.real ? [join3(f.real, what), ...f.legacy ? [join3(f.legacy, what)] : []] : []);
+    const paths = [...new Set(here.filter(holds).map((path2) => realpathSync2(path2)))];
+    let found = paths.map(readCandidate);
+    const theirs = found.filter((c) => c.digest !== c.marker?.digest);
+    if (theirs.length) found = theirs.filter((c, i) => theirs.findIndex((d) => d.digest === c.digest) === i);
+    else found = found.slice(0, 1);
+    if (found.length > 1) throw new Problem(`There are ${found.length} different skills called ${what}. Say which folder:
+${found.map((c) => `  ${c.path}`).join("\n")}`);
+    if (found.length) return found[0];
+  }
+  const path = resolve2(cwd, what);
+  if (holds(path)) return readCandidate(realpathSync2(path));
+  throw new Problem(
+    what.includes("/") || what.includes(sep) ? `There is no ${SKILL_MD} in ${path}.` : `There is no skill called ${what} here. Give its name, or the path of its folder.`
+  );
+}
+async function pushSkill(options) {
+  try {
+    return { ok: true, text: await push(options, options.env ?? process.env) };
+  } catch (error) {
+    return { ok: false, text: error instanceof Problem ? error.message : `Not sent: ${whyFailed(error)}` };
+  }
+}
+async function push(options, env) {
+  const skill = findSkill(options.what, env, options.cwd);
+  const front = readFrontmatter(skill.files.find((f) => f.path === SKILL_MD)?.content ?? "");
+  const field = (key) => "values" in front ? front.values.get(key) ?? "" : "";
+  const name = plainValue(field("name")) || basename(skill.path);
+  const description = plainValue(field("description").replace(/^[|>][+-]?\n/, "").replaceAll("\n", " "));
+  const problem = ("problem" in front ? front.problem : null) ?? skillProblem(name, description, skill.files);
+  if (problem) throw new Problem(`${skill.path} can't be shared: ${problem}.`);
+  const library = await readLibrary(options).catch((error) => {
+    throw error instanceof Problem ? new Problem(`Not sent: ${error.message}.`) : error;
+  });
+  const { marker } = skill;
+  if (marker && (marker.dashboard !== place2(options.baseUrl) || marker.team !== library.team)) {
+    throw new Problem(
+      `Not sent: ${skill.path} was synced from another dashboard or team. If it should be shared here too, copy the folder, delete ${MARKER} from the copy, and push that.`
+    );
+  }
+  if (marker && marker.digest === skill.digest) return `Nothing to send: ${name} is the same here as version ${marker.version}.`;
+  const response = await ask(options, `/${name}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ baseVersion: marker?.version ?? null, files: skill.files, note: options.note?.trim() || void 0 })
+  }).catch((error) => {
+    throw error instanceof Problem ? new Problem(`Not sent: ${error.message}.`) : error;
+  });
+  const answer = await response.json().catch(() => null);
+  const now = library.skills.find((s) => s.name === name)?.version;
+  if (response.status === 409) {
+    throw new Problem(
+      marker ? `Not sent: ${name} has changed on the dashboard since version ${marker.version}${now ? ` (it is at version ${now})` : ""}. Read it with read_skill, add your change to the new text with edit_skill, then delete ${skill.path} and run \`skills sync\`.` : `Not sent: a skill called ${name} is already there${now ? `, at version ${now}` : ", perhaps switched off"}, and this folder did not come from it. Read it with read_skill. Then either improve that one with edit_skill, or give yours another name and push again.`
+    );
+  }
+  if (!response.ok) {
+    const said = typeof answer?.message === "string" ? answer.message.replace(/\s+/g, " ").slice(0, 500) : "";
+    throw new Problem(`Not sent: ${said || refusal2(response.status).message}`);
+  }
+  if (!skillsOff(env)) await syncSkills({ ...options, env });
+  const version = Number.isInteger(answer?.version) ? ` as version ${answer.version}` : "";
+  return marker ? `Sent ${name}${version}. This folder follows the shared one again.` : `Shared ${name}${version}. Your folder stays yours: it is not changed, and later edits on the dashboard won't reach it. To follow the shared one instead, move yours out of the way and run \`skills sync\`.`;
 }
 
 // src/monitor.ts
@@ -872,31 +1610,38 @@ async function runMonitor(options) {
       );
     }
   };
-  await runBridge({
-    baseUrl: options.baseUrl,
-    token: options.token,
-    fetch: options.fetch,
-    sleep: options.sleep,
-    signal: options.signal,
-    log,
-    notify: (content) => {
-      write(oneLine(content));
-      return Promise.resolve();
-    }
-  });
+  const { baseUrl, token, fetch: fetch2 } = options;
+  const skills = options.skills && keepSkillsSynced({ baseUrl, token, fetch: fetch2, log: diagnose, ...options.skills });
+  try {
+    await runBridge({
+      baseUrl,
+      token,
+      fetch: fetch2,
+      sleep: options.sleep,
+      signal: options.signal,
+      log,
+      onSkillUpdated: skills?.changed,
+      notify: (content) => {
+        write(oneLine(content));
+        return Promise.resolve();
+      }
+    });
+  } finally {
+    skills?.stop();
+  }
 }
 
 // src/codex.ts
 import { execFile } from "node:child_process";
-import { realpathSync as realpathSync2 } from "node:fs";
+import { realpathSync as realpathSync3 } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
 // src/codex-rpc.ts
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes as randomBytes2 } from "node:crypto";
 import { homedir } from "node:os";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 import { createConnection } from "node:net";
 var CALL_TIMEOUT_MS = 1e4;
 var RpcError = class extends Error {
@@ -910,8 +1655,8 @@ var RpcError = class extends Error {
   unanswered;
 };
 function daemonSocketPath(env = process.env) {
-  const home2 = env.CODEX_HOME?.trim() || join3(homedir(), ".codex");
-  return join3(home2, "app-server-control", "app-server-control.sock");
+  const home2 = env.CODEX_HOME?.trim() || join4(homedir(), ".codex");
+  return join4(home2, "app-server-control", "app-server-control.sock");
 }
 function parseEndpoint(address, env = process.env) {
   const value = address.trim();
@@ -936,13 +1681,13 @@ var Rpc = class {
   call(method, params) {
     if (this.closed) return Promise.reject(new RpcError("the app-server connection is closed", null));
     const id = this.nextId++;
-    return new Promise((resolve5, reject) => {
+    return new Promise((resolve6, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new RpcError(`${method} timed out after ${this.timeoutMs}ms`, null, true));
         this.close();
       }, this.timeoutMs);
-      this.pending.set(id, { resolve: resolve5, reject, timer });
+      this.pending.set(id, { resolve: resolve6, reject, timer });
       this.write(JSON.stringify({ id, method, params }));
     });
   }
@@ -997,7 +1742,7 @@ var Rpc = class {
   }
 };
 function encodeFrame(opcode, payload) {
-  const mask = randomBytes(4);
+  const mask = randomBytes2(4);
   const length = payload.length;
   let head;
   if (length < 126) {
@@ -1048,7 +1793,7 @@ function decodeFrames(buffer) {
 }
 function connectSocket(endpoint, options = {}) {
   const timeoutMs = options.timeoutMs ?? CALL_TIMEOUT_MS;
-  return new Promise((resolve5, reject) => {
+  return new Promise((resolve6, reject) => {
     const socket = endpoint.kind === "unix" ? createConnection(endpoint.path) : createConnection(endpoint.port, endpoint.host);
     let upgraded = false;
     let buffer = Buffer.alloc(0);
@@ -1073,7 +1818,7 @@ function connectSocket(endpoint, options = {}) {
           `Host: ${endpoint.kind === "tcp" ? `${endpoint.host}:${endpoint.port}` : "localhost"}`,
           "Upgrade: websocket",
           "Connection: Upgrade",
-          `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}`,
+          `Sec-WebSocket-Key: ${randomBytes2(16).toString("base64")}`,
           "Sec-WebSocket-Version: 13",
           "",
           ""
@@ -1090,7 +1835,7 @@ function connectSocket(endpoint, options = {}) {
         upgraded = true;
         clearTimeout(handshakeTimer);
         buffer = buffer.subarray(end + 4);
-        rpc.initialize(options.clientName ?? "wildware-feed-doorbell", options.clientVersion ?? "1").then(() => resolve5(rpc), fail);
+        rpc.initialize(options.clientName ?? "wildware-feed-doorbell", options.clientVersion ?? "1").then(() => resolve6(rpc), fail);
       }
       const { frames, rest } = decodeFrames(buffer);
       buffer = rest;
@@ -1113,7 +1858,7 @@ function connectSocket(endpoint, options = {}) {
 }
 function spawnStdio(codex, options = {}) {
   const timeoutMs = options.timeoutMs ?? CALL_TIMEOUT_MS;
-  return new Promise((resolve5, reject) => {
+  return new Promise((resolve6, reject) => {
     const child = spawn(codex, ["app-server"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     let rest = "";
     const rpc = new Rpc(
@@ -1141,7 +1886,7 @@ function spawnStdio(codex, options = {}) {
       }
     });
     rpc.initialize(options.clientName ?? "wildware-feed-doorbell", options.clientVersion ?? "1").then(
-      () => resolve5(rpc),
+      () => resolve6(rpc),
       (error) => {
         rpc.close();
         reject(error);
@@ -1170,11 +1915,11 @@ var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var NAMEABLE_SOURCES = ["cli", "vscode", "exec", "appServer"];
 var FOLDER_SOURCES = ["cli", "vscode", "appServer"];
 var FOLDER_SESSIONS = 10;
-var defaultRun = (file, args2) => new Promise((resolve5) => {
+var defaultRun = (file, args2) => new Promise((resolve6) => {
   execFile(file, args2, { timeout: QUEUE_TIMEOUT_MS, windowsHide: true }, (error, _stdout, stderr) => {
-    if (!error) return resolve5({ code: 0, stderr });
+    if (!error) return resolve6({ code: 0, stderr });
     const code = typeof error.code === "number" ? error.code : 1;
-    resolve5({ code, stderr: stderr || error.message });
+    resolve6({ code, stderr: stderr || error.message });
   });
 });
 function nudgeText(count, latest) {
@@ -1218,7 +1963,7 @@ async function resolveThread(server, thread) {
 function realFolder(path) {
   const folder = resolvePath(path);
   try {
-    return realpathSync2(folder);
+    return realpathSync3(folder);
   } catch {
     return folder;
   }
@@ -1309,7 +2054,7 @@ var Doorbell = class {
   /** Resolves when nothing is in flight or scheduled. For tests and shutdown. */
   settled() {
     if (!this.busy && !this.cancelTimer) return Promise.resolve();
-    return new Promise((resolve5) => this.idle.push(resolve5));
+    return new Promise((resolve6) => this.idle.push(resolve6));
   }
   /** Send what is still waiting, once, then stop. For shutdown. */
   async finish() {
@@ -1318,7 +2063,7 @@ var Doorbell = class {
     this.cancelSweep = null;
     this.cancelTimer?.();
     this.cancelTimer = null;
-    while (this.busy) await new Promise((resolve5) => this.idle.push(resolve5));
+    while (this.busy) await new Promise((resolve6) => this.idle.push(resolve6));
     if (this.count > 0) await this.flush();
     this.stop();
   }
@@ -1336,7 +2081,7 @@ var Doorbell = class {
     if (this.busy || this.cancelTimer) return;
     const waiting = this.idle;
     this.idle = [];
-    for (const resolve5 of waiting) resolve5();
+    for (const resolve6 of waiting) resolve6();
   }
   schedule(ms) {
     if (this.busy || this.cancelTimer || this.stopped || this.finishing) return;
@@ -1659,12 +2404,15 @@ async function runDoorbell(options) {
     burstMs: options.burstMs,
     onDelivered: options.onDelivered
   });
+  const { baseUrl, token, fetch: fetch2 } = options;
+  const skills = options.skills && keepSkillsSynced({ baseUrl, token, fetch: fetch2, log, ...options.skills });
   bell.start();
   try {
     await runBridge({
-      baseUrl: options.baseUrl,
-      token: options.token,
-      fetch: options.fetch,
+      baseUrl,
+      token,
+      fetch: fetch2,
+      onSkillUpdated: skills?.changed,
       sleep: options.sleep,
       signal: options.signal,
       log,
@@ -1672,13 +2420,14 @@ async function runDoorbell(options) {
     });
     await bell.finish();
   } finally {
+    skills?.stop();
     bell.stop();
   }
 }
 
 // src/codex-install.ts
-import { chmodSync as chmodSync2, existsSync, mkdirSync as mkdirSync3, readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname2, join as join4 } from "node:path";
+import { chmodSync as chmodSync3, existsSync as existsSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { dirname as dirname3, join as join5 } from "node:path";
 function serviceName(thread) {
   const slug = thread.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   return `wildware-feed-doorbell${slug ? `-${slug}` : ""}`;
@@ -1773,30 +2522,30 @@ function launchdPlist(service, logFile) {
   ].join("\n");
 }
 function tokenFileFor(configHome, thread) {
-  return join4(configHome, "wildware-feed", `${serviceName(thread)}.token`);
+  return join5(configHome, "wildware-feed", `${serviceName(thread)}.token`);
 }
 function writeOnce(file, content, force) {
-  if (!force && existsSync(file) && readFileSync3(file, "utf8") !== content) {
+  if (!force && existsSync2(file) && readFileSync4(file, "utf8") !== content) {
     throw new Error(`${file} already exists with different settings (another session may map to the same name). Pass --force to replace it.`);
   }
-  mkdirSync3(dirname2(file), { recursive: true });
-  writeFileSync3(file, content);
+  mkdirSync4(dirname3(file), { recursive: true });
+  writeFileSync4(file, content);
 }
 function installDoorbell(service, options) {
   const tokenFile = tokenFileFor(options.configHome, service.thread);
   const full = { ...service, tokenFile };
   const name = serviceName(service.thread);
   const mac = options.platform === "darwin";
-  const log = join4(options.home, "Library", "Logs", `${name}.log`);
-  const file = mac ? join4(options.configHome, "wildware-feed", `dev.wildware.${name}.plist`) : join4(options.configHome, "systemd", "user", `${name}.service`);
+  const log = join5(options.home, "Library", "Logs", `${name}.log`);
+  const file = mac ? join5(options.configHome, "wildware-feed", `dev.wildware.${name}.plist`) : join5(options.configHome, "systemd", "user", `${name}.service`);
   const content = mac ? launchdPlist(full, log) : systemdUnit(full);
   const token = options.token.trim();
   if (!token || CONTROL.test(token)) throw new Error("the token is empty or contains a control character");
   writeOnce(file, content, options.force ?? false);
-  mkdirSync3(dirname2(tokenFile), { recursive: true, mode: 448 });
-  writeFileSync3(tokenFile, `${token}
+  mkdirSync4(dirname3(tokenFile), { recursive: true, mode: 448 });
+  writeFileSync4(tokenFile, `${token}
 `, { mode: 384 });
-  chmodSync2(tokenFile, 384);
+  chmodSync3(tokenFile, 384);
   if (mac) {
     return {
       file,
@@ -1817,13 +2566,13 @@ function installDoorbell(service, options) {
 import { homedir as homedir3 } from "node:os";
 
 // src/secret.ts
-import { closeSync, constants, existsSync as existsSync2, fstatSync, lstatSync, openSync, readFileSync as readFileSync4, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { closeSync as closeSync2, constants, existsSync as existsSync3, fstatSync, lstatSync as lstatSync2, openSync as openSync2, readFileSync as readFileSync5, renameSync as renameSync3, rmSync as rmSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { randomBytes as randomBytes2 } from "node:crypto";
-import { basename, dirname as dirname3, join as join5, resolve as resolve2 } from "node:path";
+import { randomBytes as randomBytes3 } from "node:crypto";
+import { basename as basename2, dirname as dirname4, join as join6, resolve as resolve3 } from "node:path";
 function committable(path) {
-  let dir = dirname3(resolve2(path));
-  while (!existsSync2(dir) && dirname3(dir) !== dir) dir = dirname3(dir);
+  let dir = dirname4(resolve3(path));
+  while (!existsSync3(dir) && dirname4(dir) !== dir) dir = dirname4(dir);
   const git = (args2) => {
     try {
       execFileSync2("git", ["-C", dir, ...args2], { stdio: "ignore" });
@@ -1833,7 +2582,7 @@ function committable(path) {
     }
   };
   if (!git(["rev-parse", "--is-inside-work-tree"])) return false;
-  return !git(["check-ignore", "-q", "--", resolve2(path)]);
+  return !git(["check-ignore", "-q", "--", resolve3(path)]);
 }
 var ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 var SecretError = class extends Error {
@@ -1891,12 +2640,12 @@ async function tool(url, token, name, args2, io) {
   return data;
 }
 function writePrivate(path, bytes) {
-  const temp = join5(dirname3(path), `.${basename(path)}.${randomBytes2(6).toString("hex")}.tmp`);
+  const temp = join6(dirname4(path), `.${basename2(path)}.${randomBytes3(6).toString("hex")}.tmp`);
   try {
-    writeFileSync4(temp, bytes, { mode: 384, flag: "wx" });
-    renameSync2(temp, path);
+    writeFileSync5(temp, bytes, { mode: 384, flag: "wx" });
+    renameSync3(temp, path);
   } catch (e) {
-    rmSync2(temp, { force: true });
+    rmSync3(temp, { force: true });
     throw e;
   }
 }
@@ -1911,7 +2660,7 @@ function readEnvFile(path) {
   if (isLink(path)) throw refused();
   let fd;
   try {
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    fd = openSync2(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   } catch (e) {
     const code = e.code;
     if (code === "ENOENT") return "";
@@ -1920,14 +2669,14 @@ function readEnvFile(path) {
   }
   try {
     if (!fstatSync(fd).isFile()) throw new SecretError(`${path} is not a regular file`);
-    return readFileSync4(fd, "utf8");
+    return readFileSync5(fd, "utf8");
   } finally {
-    closeSync(fd);
+    closeSync2(fd);
   }
 }
 function isLink(path) {
   try {
-    return lstatSync(path).isSymbolicLink();
+    return lstatSync2(path).isSymbolicLink();
   } catch {
     return false;
   }
@@ -1947,7 +2696,7 @@ async function getSecret(options, io = {}) {
   const variable = options.as ?? options.name;
   if (envFile && !ENV_NAME.test(variable)) throw new SecretError(`${variable} is not an environment variable name: pass --as NAME`);
   const target = to ?? envFile;
-  if (to && !options.force && existsSync2(to)) {
+  if (to && !options.force && existsSync3(to)) {
     throw new SecretError(`${to} already exists: pass --force to replace it, or choose another file`);
   }
   if ((io.committable ?? committable)(target)) {
@@ -1975,7 +2724,7 @@ async function getSecret(options, io = {}) {
   return `saved ${options.name} as ${variable} in ${envFile} (${bytes.length} bytes)`;
 }
 async function putSecret(options, io = {}) {
-  const bytes = readFileSync4(options.from);
+  const bytes = readFileSync5(options.from);
   if (bytes.length === 0) throw new SecretError(`${options.from} is empty`);
   const args2 = { name: options.name };
   if (options.note) args2.note = options.note;
@@ -2019,9 +2768,9 @@ function watch(opened, current, same, everyMs, parent) {
 }
 
 // src/prompts.ts
-import { closeSync as closeSync2, existsSync as existsSync3, mkdirSync as mkdirSync4, openSync as openSync2, readdirSync, readSync, readFileSync as readFileSync5, rmSync as rmSync3, statSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync4, mkdirSync as mkdirSync5, openSync as openSync3, readdirSync as readdirSync2, readSync, readFileSync as readFileSync6, rmSync as rmSync4, statSync as statSync2, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { basename as basename2, dirname as dirname4, join as join6 } from "node:path";
+import { basename as basename3, dirname as dirname5, join as join7 } from "node:path";
 
 // src/redact.ts
 var MAX_COMMAND = 300;
@@ -2175,7 +2924,7 @@ var defaultSleep = (ms, signal) => new Promise((done) => {
   const timer = setTimeout(done, ms);
   signal?.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
 });
-async function ask(d, asks, options, io = {}) {
+async function ask2(d, asks, options, io = {}) {
   const now = io.now ?? Date.now;
   const sleep = io.sleep ?? defaultSleep;
   const waitMs = options.waitMs ?? WAIT_MS;
@@ -2280,7 +3029,7 @@ var Tail = class {
   read() {
     let size;
     try {
-      size = statSync(this.path).size;
+      size = statSync2(this.path).size;
     } catch {
       return [];
     }
@@ -2291,14 +3040,14 @@ var Tail = class {
       this.partial = "";
     }
     if (size === this.offset) return [];
-    const fd = openSync2(this.path, "r");
+    const fd = openSync3(this.path, "r");
     let text;
     try {
       const buffer = Buffer.alloc(size - this.offset);
       readSync(fd, buffer, 0, buffer.length, this.offset);
       text = this.partial + buffer.toString("utf8");
     } finally {
-      closeSync2(fd);
+      closeSync3(fd);
     }
     this.offset = size;
     const lines = text.split("\n");
@@ -2324,9 +3073,9 @@ function transcriptsFor(input) {
   if (input.agent_transcript_path) paths.add(input.agent_transcript_path);
   if (input.transcript_path) {
     paths.add(input.transcript_path);
-    const sub = join6(input.transcript_path.replace(/\.jsonl$/, ""), "subagents");
+    const sub = join7(input.transcript_path.replace(/\.jsonl$/, ""), "subagents");
     try {
-      for (const f of readdirSync(sub)) if (f.endsWith(".jsonl")) paths.add(join6(sub, f));
+      for (const f of readdirSync2(sub)) if (f.endsWith(".jsonl")) paths.add(join7(sub, f));
     } catch {
     }
   }
@@ -2374,7 +3123,7 @@ function home(path) {
 }
 function who(d, cwd) {
   if (d.agent) return `"${d.agent}"`;
-  const folder = cwd ? basename2(cwd) : "";
+  const folder = cwd ? basename3(cwd) : "";
   return folder ? `The agent in ${folder}` : "Your agent";
 }
 function cut(text, max) {
@@ -2413,7 +3162,7 @@ async function permissionPrompt(input, d, options, io = {}) {
     "",
     ANSWER_NOTE(waitMs)
   ].join("\n");
-  const answer = await ask(
+  const answer = await ask2(
     d,
     [
       {
@@ -2457,7 +3206,7 @@ async function questionPrompt(input, d, options, io) {
       ...q.multiSelect === true ? { min: 1 } : {}
     });
   }
-  const answer = await ask(d, asks, options, io);
+  const answer = await ask2(d, asks, options, io);
   if (!answer) return null;
   const answers = {};
   for (const [i, q] of questions.entries()) {
@@ -2504,23 +3253,23 @@ function refusalsIn(entries, known = /* @__PURE__ */ new Map(), since = 0) {
   return out;
 }
 function statePath(data, sessionId) {
-  return join6(data, "refusals", `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}.json`);
+  return join7(data, "refusals", `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}.json`);
 }
 function readState(path) {
   try {
-    const s = JSON.parse(readFileSync5(path, "utf8"));
+    const s = JSON.parse(readFileSync6(path, "utf8"));
     return { offsets: s.offsets ?? {}, seen: Array.isArray(s.seen) ? s.seen : [], card: s.card ?? null, channel: s.channel };
   } catch {
     return { offsets: {}, seen: [], card: null };
   }
 }
 function writeState(path, state, now) {
-  mkdirSync4(dirname4(path), { recursive: true, mode: 448 });
-  writeFileSync5(path, JSON.stringify(state), { mode: 384 });
+  mkdirSync5(dirname5(path), { recursive: true, mode: 448 });
+  writeFileSync6(path, JSON.stringify(state), { mode: 384 });
   try {
-    for (const f of readdirSync(dirname4(path))) {
-      const p = join6(dirname4(path), f);
-      if (now - statSync(p).mtimeMs > 7 * 24 * 36e5) rmSync3(p, { force: true });
+    for (const f of readdirSync2(dirname5(path))) {
+      const p = join7(dirname5(path), f);
+      if (now - statSync2(p).mtimeMs > 7 * 24 * 36e5) rmSync4(p, { force: true });
     }
   } catch {
   }
@@ -2553,7 +3302,7 @@ async function reportRefusals(input, d, data, io = {}) {
   } else {
     const paths = input.hook_event_name === "SubagentStop" && input.agent_transcript_path ? [input.agent_transcript_path] : input.transcript_path ? [input.transcript_path] : [];
     for (const p of paths) {
-      if (!existsSync3(p)) continue;
+      if (!existsSync4(p)) continue;
       const first = state.offsets[p] === void 0;
       const tail = new Tail(p, state.offsets[p] ?? null);
       found.push(...refusalsIn(tail.read(), void 0, first ? now - CARD_FOR_MS : 0));
@@ -2604,18 +3353,18 @@ async function reportRefusals(input, d, data, io = {}) {
 }
 
 // src/teammate.ts
-import { existsSync as existsSync4, readFileSync as readFileSync6, rmSync as rmSync4 } from "node:fs";
-import { join as join7, resolve as resolve3 } from "node:path";
+import { existsSync as existsSync5, readFileSync as readFileSync7, rmSync as rmSync5 } from "node:fs";
+import { join as join8, resolve as resolve4 } from "node:path";
 var NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 var TeammateError = class extends Error {
 };
 function matesDir(env) {
-  return join7(env.XDG_CONFIG_HOME?.trim() || join7(env.HOME ?? "", ".config"), "wildware-feed", "teammates");
+  return join8(env.XDG_CONFIG_HOME?.trim() || join8(env.HOME ?? "", ".config"), "wildware-feed", "teammates");
 }
 function readMate(path) {
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync6(path, "utf8"));
+    parsed = JSON.parse(readFileSync7(path, "utf8"));
   } catch {
     throw new TeammateError(`cannot read a teammate token from ${path}`);
   }
@@ -2677,11 +3426,11 @@ async function claimToFile(url, code, o, env, io = {}) {
   if (!NAME.test(o.name)) throw new TeammateError("a teammate name is letters, digits, dots, dashes and underscores (up to 64)");
   if (!safeTransport(url)) throw new TeammateError("the dashboard address must be https (or a private network)");
   const got = await claim(url, code.trim(), io);
-  const path = resolve3(o.to ?? join7(matesDir(env), `${o.name}.json`));
+  const path = resolve4(o.to ?? join8(matesDir(env), `${o.name}.json`));
   const file = { url: origin(url), token: got.token, name: got.name || o.name, lead: got.lead ?? o.lead ?? null, idle_minutes: got.idle_minutes };
   writeSecret(path, file);
   const idle = got.idle_minutes ? ` It ends after ${got.idle_minutes} minutes unused, or when you release it.` : "";
-  const feed = `node ${JSON.stringify(resolve3(o.script ?? process.argv[1] ?? "feed.mjs"))}`;
+  const feed = `node ${JSON.stringify(resolve4(o.script ?? process.argv[1] ?? "feed.mjs"))}`;
   const flag = `--token-file ${JSON.stringify(path)}`;
   return [
     `Teammate "${file.name}" is ready. Its token is saved to ${path} (only you can read it).${idle}`,
@@ -2703,7 +3452,7 @@ async function mateWait(path, args2, io = {}, signal) {
   const mate2 = readMate(path);
   const result = await callTool({ url: mate2.url, token: mate2.token, agent: mate2.name }, "wait_for_messages", { ...args2, since: mate2.answers_since ?? "0" }, io, signal);
   if (typeof result.since === "string" && result.since !== mate2.answers_since) {
-    writeSecret(path, { ...JSON.parse(readFileSync6(path, "utf8")), answers_since: result.since });
+    writeSecret(path, { ...JSON.parse(readFileSync7(path, "utf8")), answers_since: result.since });
   }
   return result;
 }
@@ -2743,7 +3492,7 @@ function answerLine(requestId, state, value) {
 }
 function endedToken(e, path) {
   if (e instanceof DashboardError) return /\b401\b|revoked_token/.test(e.message);
-  return e instanceof TeammateError && !existsSync4(path);
+  return e instanceof TeammateError && !existsSync5(path);
 }
 var BAD_FILE_LIMIT = 3;
 var VALUE_READ_MIN_MS = 3e4;
@@ -2821,7 +3570,7 @@ async function mateRelease(path, io = {}) {
   } catch (e) {
     if (!(e instanceof DashboardError && /401/.test(e.message))) throw e;
   }
-  rmSync4(path, { force: true });
+  rmSync5(path, { force: true });
   return `Released "${mate2.name}" and deleted ${path}.`;
 }
 function jsonArgs(text) {
@@ -2841,14 +3590,16 @@ function settingsFrom(env) {
   const pick = (option, fallback) => env[`CLAUDE_PLUGIN_OPTION_${option}`]?.trim() || env[fallback]?.trim() || "";
   const url = pick("DASHBOARD_URL", "AGENT_DASHBOARD_URL").replace(/\/+$/, "").replace(/\/mcp$/, "");
   const monitor2 = pick("MONITOR", "AGENT_DASHBOARD_MONITOR").toLowerCase() === "off" ? "off" : "auto";
-  return { url: url || null, monitor: monitor2 };
+  const skills = pick("SKILLS", "AGENT_DASHBOARD_SKILLS").toLowerCase() === "off";
+  return { url: url || null, monitor: monitor2, ...skills && { skills: "off" } };
 }
 function readSettings(store) {
   try {
-    const parsed = JSON.parse(readFileSync7(store.connectionPath, "utf8"));
+    const parsed = JSON.parse(readFileSync8(store.connectionPath, "utf8"));
     return {
       url: typeof parsed.url === "string" ? parsed.url : null,
-      monitor: parsed.monitor === "off" ? "off" : "auto"
+      monitor: parsed.monitor === "off" ? "off" : "auto",
+      ...parsed.skills === "off" && { skills: "off" }
     };
   } catch {
     return null;
@@ -2879,6 +3630,17 @@ function sessionStart(store, env) {
     "request_input, never guess, then carry on: the answer comes as a channel event; a timeout is not a yes.",
     "Talk only through the feed tools, and in this terminal answer only your user. Before an @mention, list_members. Skill: wildware-feed:working-with-the-feed."
   ].join("\n");
+}
+var skillsAreOff = (store, env) => skillsOff(env) || readSettings(store)?.skills === "off";
+var HOOK_SYNC_MS = 4e3;
+async function sessionStartWithSkills(store, env, { fetch: fetch2, budgetMs = HOOK_SYNC_MS } = {}) {
+  const text = sessionStart(store, env);
+  const url = settingsFrom(env).url;
+  const token = url ? store.resolve(env, url) : null;
+  if (!url || !token || skillsAreOff(store, env)) return text;
+  const report = await syncSkills({ baseUrl: url, token: token.token, env, fetch: fetch2, deadline: Date.now() + budgetMs, lockWaitMs: 1e3 });
+  if (!report.changed && !report.moved && !report.again) return text;
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text, reloadSkills: true } });
 }
 function headers(store, env) {
   const token = store.resolve(env, env.CLAUDE_CODE_MCP_SERVER_URL);
@@ -2963,8 +3725,8 @@ async function teammate(sub, name, flags, env, lead, script) {
       say(JSON.stringify(out.teammates ?? out, null, 2));
     } else {
       await callTool(lead, "release_teammate", { name });
-      const file = join8(matesDir(env), `${name}.json`);
-      rmSync5(file, { force: true });
+      const file = join9(matesDir(env), `${name}.json`);
+      rmSync6(file, { force: true });
       say(`Released "${name}". Its token no longer works.`);
     }
     return 0;
@@ -2978,9 +3740,9 @@ function mateFile(flags, env) {
   const file = flags["token-file"]?.trim() || env.WILDWARE_FEED_TEAMMATE_FILE?.trim();
   if (file) return file;
   const name = flags.name?.trim();
-  return name ? join8(matesDir(env), `${name}.json`) : null;
+  return name ? join9(matesDir(env), `${name}.json`) : null;
 }
-async function mate(sub, rest, flags, env, script, stdin = () => readFileSync7(0, "utf8")) {
+async function mate(sub, rest, flags, env, script, stdin = () => readFileSync8(0, "utf8")) {
   const say = (text) => process.stdout.write(`${text}
 `);
   if (sub === "claim") {
@@ -3028,6 +3790,63 @@ async function mate(sub, rest, flags, env, script, stdin = () => readFileSync7(0
     return 1;
   }
 }
+var SKILLS_USAGE = "Usage: skills sync | skills status | skills push <name or folder> [--note <what changed>] | skills off | skills on";
+async function skillsCommand(sub, what, note, io) {
+  const { env, say, target } = io;
+  const off = io.off || skillsOff(env);
+  if (sub === "hook") {
+    if (!off && !("problem" in target)) {
+      await syncSkills({ baseUrl: target.url, token: target.token, env, fetch: io.fetch, deadline: Date.now() + HOOK_SYNC_MS, lockWaitMs: 1e3 });
+    }
+    return 0;
+  }
+  if (sub === "off" || sub === "on") {
+    try {
+      setSkillsOff(env, sub === "off");
+    } catch (e) {
+      say(`skills ${sub}: ${e instanceof Error ? e.message : "failed"}`);
+      return 1;
+    }
+    if (sub === "off") say("Shared skills are off on this machine. The ones already here stay as they are. Undo with `skills on`.");
+    else if (io.off || skillsOff(env)) say("Shared skills are still off: the plugin's `skills` option or AGENT_DASHBOARD_SKILLS says so.");
+    else say("Shared skills are on. Open sessions pick them up within ten minutes, or run `skills sync`.");
+    return 0;
+  }
+  if (sub !== "sync" && sub !== "status" && sub !== "push" || sub === "push" && !what) {
+    say(SKILLS_USAGE);
+    return 2;
+  }
+  if (off && sub === "sync") {
+    say("Shared skills are off on this machine, so nothing was synced. Turn them on with `skills on`.");
+    return 0;
+  }
+  if ("problem" in target) {
+    say(target.problem);
+    return 2;
+  }
+  const options = { baseUrl: target.url, token: target.token, env, fetch: io.fetch };
+  if (sub === "push") {
+    const sent = await pushSkill({ ...options, what, note, cwd: io.cwd });
+    say(sent.text);
+    return sent.ok ? 0 : 1;
+  }
+  const report = await syncSkills({ ...options, dryRun: sub === "status" });
+  if (off) say("Shared skills are off on this machine, so nothing here is kept up to date.");
+  say(sub === "status" ? describeStatus(report) : describeSync(report));
+  return report.problem ? 1 : 0;
+}
+function codexConfigUrl(env) {
+  let toml;
+  try {
+    toml = readFileSync8(join9(env.CODEX_HOME?.trim() || join9(env.HOME ?? "", ".codex"), "config.toml"), "utf8");
+  } catch {
+    return void 0;
+  }
+  const section = /^\[mcp_servers\.(?:agent-dashboard|"agent-dashboard")\][ \t]*(?:#.*)?$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(toml);
+  const url = section && /^[ \t]*url[ \t]*=[ \t]*(["'])(.+?)\1/m.exec(section[1]);
+  return url ? url[2].replace(/[?#].*$/, "") : void 0;
+}
+var isCodexCopy = (script) => !!script && existsSync6(join9(dirname6(dirname6(resolve5(script))), ".codex-plugin"));
 function secretFailure(e) {
   if (e instanceof SecretError) return e.message;
   const file = e;
@@ -3053,7 +3872,7 @@ function status(store, env) {
 }
 function doorbellConnection(env, url, readTokenFile = (path) => {
   try {
-    return readFileSync7(path ?? join8(env.XDG_CONFIG_HOME?.trim() || join8(env.HOME ?? "", ".config"), "wildware-feed", "token"), "utf8");
+    return readFileSync8(path ?? join9(env.XDG_CONFIG_HOME?.trim() || join9(env.HOME ?? "", ".config"), "wildware-feed", "token"), "utf8");
   } catch {
     return null;
   }
@@ -3097,6 +3916,7 @@ async function monitor(store, env) {
           baseUrl: found.url,
           token: found.token,
           signal: live.signal,
+          skills: { env, off: () => skillsAreOff(store, env) },
           write: (line) => {
             if (live.still()) process.stdout.write(`${line}
 `);
@@ -3122,15 +3942,15 @@ async function monitor(store, env) {
 }
 function dataDirFor(script) {
   if (!script) return null;
-  const bin = dirname5(resolve4(script));
-  const version = dirname5(bin);
-  const plugin = dirname5(version);
-  const marketplace = dirname5(plugin);
-  const cache = dirname5(marketplace);
-  const plugins = dirname5(cache);
-  if (basename3(bin) !== "bin" || basename3(cache) !== "cache" || basename3(plugins) !== "plugins") return null;
-  const id = `${basename3(plugin)}-${basename3(marketplace)}`.replace(/[^a-zA-Z0-9_-]/g, "-");
-  return join8(plugins, "data", id);
+  const bin = dirname6(resolve5(script));
+  const version = dirname6(bin);
+  const plugin = dirname6(version);
+  const marketplace = dirname6(plugin);
+  const cache = dirname6(marketplace);
+  const plugins = dirname6(cache);
+  if (basename4(bin) !== "bin" || basename4(cache) !== "cache" || basename4(plugins) !== "plugins") return null;
+  const id = `${basename4(plugin)}-${basename4(marketplace)}`.replace(/[^a-zA-Z0-9_-]/g, "-");
+  return join9(plugins, "data", id);
 }
 async function run(argv, env = process.env, script = process.argv[1]) {
   const { values, positionals } = parseArgs({
@@ -3173,7 +3993,7 @@ async function run(argv, env = process.env, script = process.argv[1]) {
       );
       return 2;
     }
-    if (values.cwd !== void 0 && (!cwd || sub === "install" && !statSync2(cwd, { throwIfNoEntry: false })?.isDirectory())) {
+    if (values.cwd !== void 0 && (!cwd || sub === "install" && !statSync3(cwd, { throwIfNoEntry: false })?.isDirectory())) {
       process.stderr.write(`agent-dashboard doorbell: --cwd needs a folder that exists${cwd ? `, and ${cwd} does not` : ""}
 `);
       return 2;
@@ -3200,12 +4020,12 @@ async function run(argv, env = process.env, script = process.argv[1]) {
             url: found.url,
             remote,
             node: process.execPath,
-            script: resolve4(script ?? process.argv[1]),
+            script: resolve5(script ?? process.argv[1]),
             path: env.PATH,
             codexHome: env.CODEX_HOME?.trim() || void 0,
             configHome
           },
-          { platform: process.platform, home: home2, configHome: configHome ?? join8(home2, ".config"), token: found.token, force: values.force === true }
+          { platform: process.platform, home: home2, configHome: configHome ?? join9(home2, ".config"), token: found.token, force: values.force === true }
         );
       } catch (error) {
         process.stderr.write(`agent-dashboard doorbell: ${error instanceof Error ? error.message : String(error)}
@@ -3224,11 +4044,24 @@ ${done.note}
     }
     process.stderr.write(`agent-dashboard doorbell: ringing ${cwd ? `the newest Codex session in ${cwd}` : `Codex session "${thread}"`} for ${found.url}
 `);
-    await runDoorbell({ baseUrl: found.url, token: found.token, thread, cwd, remote });
+    await runDoorbell({ baseUrl: found.url, token: found.token, thread, cwd, remote, skills: { env, off: () => skillsOff(env) } });
     return 0;
   }
   const data = values.data?.trim() || env.CLAUDE_PLUGIN_DATA?.trim() || dataDirFor(script);
   const project = values.project?.trim() || env.CLAUDE_PROJECT_DIR?.trim() || process.cwd();
+  if (command === "skills") {
+    const ours = data && !isCodexCopy(script) ? Store.for(data, project) : null;
+    const from = ours && secretTarget(ours, env, values.url);
+    const target = from === null ? doorbellConnection(env, values.url || env.AGENT_DASHBOARD_URL || codexConfigUrl(env), void 0, values["token-file"]?.trim() || void 0) : "refused" in from ? { problem: from.refused } : { url: from.url, token: from.token.token };
+    return skillsCommand(sub, positionals[2], values.note, {
+      env,
+      cwd: process.cwd(),
+      target,
+      off: env.AGENT_DASHBOARD_SKILLS?.trim().toLowerCase() === "off" || ours !== null && readSettings(ours)?.skills === "off",
+      say: (text) => process.stdout.write(`${text}
+`)
+    });
+  }
   if (!data && command === "teammate") {
     const found = doorbellConnection(env, values.url, void 0, values["token-file"]?.trim() || void 0);
     return teammate(sub, positionals[2], values, env, "problem" in found ? { refused: `no lead token: ${found.problem}` } : { url: found.url, token: found.token, agent: null }, script);
@@ -3248,7 +4081,7 @@ ${done.note}
       say(JSON.stringify(headers(store, env)));
       return 0;
     case "session-start":
-      say(sessionStart(store, env));
+      say(await sessionStartWithSkills(store, env));
       return 0;
     case "monitor":
       await monitor(store, env);
@@ -3336,7 +4169,7 @@ ${done.note}
       }
     }
     default:
-      say("Usage: feed.mjs <headers|session-start|monitor|codex|codex install|status|forget|pair start|pair wait|secret get|secret put|prompt|refused|teammate|mate> --data <dir> [--project <dir>]");
+      say("Usage: feed.mjs <headers|session-start|monitor|codex|codex install|status|forget|pair start|pair wait|secret get|secret put|prompt|refused|skills|teammate|mate> --data <dir> [--project <dir>]");
       return 2;
   }
 }

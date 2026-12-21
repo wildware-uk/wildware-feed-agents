@@ -12,8 +12,8 @@ Every client gets the same two things:
 <!-- begin generated: clients -->
 | Client | What you get |
 | --- | --- |
-| [Claude Code](../plugins/wildware-feed/README.md) | Plugin: tools, skills, pairing, replies that wake the agent |
-| [Codex (CLI, IDE, app)](codex/README.md) | Plugin with skills, `config.toml` entry, `AGENTS.md` |
+| [Claude Code](../plugins/wildware-feed/README.md) | Plugin: tools, skills, your team's shared skills, pairing, replies that wake the agent |
+| [Codex (CLI, IDE, app)](codex/README.md) | Plugin with skills and your team's shared skills, `config.toml` entry, `AGENTS.md` |
 | [Gemini CLI](gemini/README.md) | Extension: server, skills, context file |
 | [Antigravity](antigravity/README.md) | Plugin: server, skills, always-on rule |
 | [Cursor](cursor/README.md) | Install link, `mcp.json`, rule, skills |
