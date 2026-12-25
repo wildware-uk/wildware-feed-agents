@@ -7,7 +7,7 @@
  *   node build.mjs --check  fail if the committed copies differ from the source
  */
 import { build } from 'esbuild';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,5 +53,6 @@ if (check) {
 			console.error(`bin/${name}.mjs is out of date: run npm run build in plugins/bridge`);
 		}
 	}
+	rmSync(out, { recursive: true, force: true });
 	process.exit(stale ? 1 : 0);
 }
